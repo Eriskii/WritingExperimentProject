@@ -1,4 +1,4 @@
-/** The settings: the logins the agent runs on, its model, and starting over. */
+/** The settings: the logins the agent runs on, its model, and clearing the conversation. */
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,7 @@ export class Settings extends PluginSettingTab {
     app: App,
     plugin: Plugin,
     private readonly helper: Helper,
-    private readonly startOver: () => Promise<void>,
+    private readonly clear: () => void,
   ) {
     super(app, plugin)
   }
@@ -39,9 +39,9 @@ export class Settings extends PluginSettingTab {
     if (typeof models === 'string') new Setting(this.containerEl).setName('Model').setDesc(models)
     else if (models.choice) this.model(models.models, models.choice)
     new Setting(this.containerEl)
-      .setName('Start over')
-      .setDesc('The agent forgets the conversation and what it has read. Your notes stay as they are.')
-      .addButton((button) => button.setButtonText('Start over').onClick(() => this.run(this.startOver)))
+      .setName('Clear the conversation')
+      .setDesc('The agent forgets it, and what it has read. Your notes stay as they are.')
+      .addButton((button) => button.setButtonText('Clear').onClick(this.clear))
   }
 
   private async run(action: () => Promise<unknown>): Promise<void> {

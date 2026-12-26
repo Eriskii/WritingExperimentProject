@@ -38,7 +38,7 @@ const start = () => {
     vault: VAULT,
     env: servers(data, model.url),
     event: (event) => (events = events.then(() => take(event))),
-    answer: (question) => answer(question, vault.desk, vault, tabs),
+    answer: (question) => answer(question, vault.desk, vault, tabs, null),
   })
 }
 
@@ -195,7 +195,7 @@ it('asks, waits for an answer, and remembers it all in a new run', async () => {
   expect(model.requests.at(-1)).toMatchObject({ model: 'two', reasoning: { effort: 'low' } })
   expect(model.read()).toMatch(/write the letter[^]*Asked\. End your turn now[^]*Her brother\./)
 
-  await helper.call('start-over')
+  await helper.call('clear')
   model.scripts.push(says('Hello.'))
   await helper.call('send', { kind: 'message', text: 'Hi', place: null })
   await settled('Hello.')
@@ -210,4 +210,38 @@ it('says what went wrong when the model cannot be reached, or no one is signed i
   expect(conversation.running).toBe(false)
   await helper.call('logout', { provider: 'openai' })
   await expect(helper.call('send', { kind: 'message', text: 'Hi', place: null })).rejects.toThrow('Sign in with ChatGPT or Claude first')
+})
+
+it('compacts by itself once the context is nearly full, and goes on with what it was asked', async () => {
+  vault = new Vault({ 'a.md': 'One.' })
+  vault.open('a.md')
+  start()
+  model.scripts.push(call('read', { note: 'a' }), says('It is short.'))
+  // The model's window is 200k, and 80% of it is the limit.
+  model.tokens = 159_000
+  await helper.call('send', { kind: 'message', text: 'Read it', place: null })
+  await settled('It is short.')
+  expect(conversation.context?.limit).toBe(160_000)
+  expect(conversation.entries.map(({ kind }) => kind)).toEqual(['message', 'does', 'says'])
+
+  model.tokens = 161_000
+  model.scripts.push(says('Go on then.'))
+  await helper.call('send', { kind: 'message', text: 'And now?', place: null })
+  await settled('Go on then.')
+  model.scripts.push((say, body) => {
+    model.tokens = 900
+    return says('They read a.md together.')(say, body)
+  }, says('Fresh again.'))
+  await helper.call('send', { kind: 'message', text: 'Once more', place: null })
+  await settled('Fresh again.')
+  const [asked, after] = model.requests.slice(-2)
+  expect(asked.input.at(-1).content[0].text).toContain('replaced by a summary')
+  const texts = after.input.map((item: any) => item.content[0].text)
+  expect(texts[0]).toContain('Summary:\n\nThey read a.md together.')
+  expect(asked.input.length).toBeGreaterThan(texts.length)
+  // Its own question is answered, whichever side of the summary it fell on.
+  expect([...asked.input.map((item: any) => item.content?.[0]?.text ?? ''), ...texts].join()).toContain('Once more')
+  await vi.waitFor(() => expect(conversation.tokens).toBeLessThan(1000))
+  const { entries } = await helper.call<any>('conversation')
+  expect(entries.find((entry: any) => entry.kind === 'sums').text).toBe('They read a.md together.')
 })

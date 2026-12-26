@@ -13,8 +13,9 @@ use crate::bridge::Bridge;
 use crate::fill::Fill;
 use crate::message::{Kind, Message, Place};
 use crate::seen::{Seen, write_whole};
-use crate::shown::{Shown, tokens};
+use crate::shown::{Shown, held, tokens};
 use crate::stream::Arguments;
+use crate::summary::Summing;
 use crate::tools::{self, Desk, TOOLS_SIZE};
 use anyhow::{Context, Result, bail, ensure};
 use erisagentauth::models::{ANTHROPIC, CODEX, Model};
@@ -23,7 +24,7 @@ use erisharness::Harness;
 use erisharness::agent::{AgentRecord, AgentSpec, AgentState, Item, Observation};
 use erisharness::machine::{DirectSpec, MachineSpec};
 use erisharness::provider::anthropic::fingerprint;
-use erisharness::provider::{Anthropic, Completion, Hold, Progress, Provider, ProviderEvent, RateGate, Request};
+use erisharness::provider::{Anthropic, Completion, Progress, Provider, ProviderEvent, RateGate, Request};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -63,6 +64,7 @@ pub struct Writer {
     desk: Arc<Desk>,
     shown: Arc<Mutex<Shown>>,
     fill: Arc<Mutex<Fill>>,
+    summing: Summing,
     /// The last turn was cut off, which the next message says.
     stopped: AtomicBool,
     /// Messages go out one at a time, in the order they were written.
@@ -82,6 +84,7 @@ impl Writer {
             .await?;
         let shown = Arc::new(Mutex::new(Shown::default()));
         let fill = Arc::new(Mutex::new(Fill::load(dir.join("context.json"))));
+        let summing = Summing::new(harness.clone(), desk.clone());
         let writer = Arc::new(Self {
             dir,
             accounts,
@@ -90,6 +93,7 @@ impl Writer {
             desk,
             shown,
             fill,
+            summing,
             stopped: AtomicBool::new(false),
             sending: AsyncMutex::default(),
         });
@@ -167,13 +171,49 @@ impl Writer {
     }
 
     /// Ends the conversation, so the next message starts a new one. The notes stay as they are.
-    pub async fn start_over(&self) -> Result<()> {
+    pub async fn clear(&self) -> Result<()> {
+        self.summing.end().await;
         let _one = self.sending.lock().await;
         if let Some(agent) = self.agent()? {
             self.harness.remove_agent(&agent).await?;
         }
         self.stopped.store(false, Ordering::Relaxed);
         self.desk.seen.lock().await.clear()
+    }
+
+    /// Has the agent draft a summary to take the conversation's place. Null when it was stopped.
+    pub async fn draft(&self) -> Result<Value> {
+        let agent = {
+            let _one = self.sending.lock().await;
+            let said = self.agent()?.map(|agent| self.harness.transcript(&agent)).transpose()?.unwrap_or_default();
+            let compacted = said.last().is_none_or(|last| matches!(last.item, Item::Compaction { .. }));
+            ensure!(!compacted, "There is nothing to compact yet.");
+            self.ready().await?
+        };
+        self.summing.draft(&agent).await
+    }
+
+    /// Talks with the agent about the draft, which now reads `summary`.
+    pub async fn discuss(&self, text: &str, summary: &str) -> Result<()> {
+        let agent = self.agent()?.context("There is no conversation to compact.")?;
+        self.summing.discuss(&agent, text, summary).await
+    }
+
+    pub fn stop_draft(&self) {
+        self.summing.stop();
+    }
+
+    pub async fn drop_draft(&self) {
+        self.summing.end().await;
+    }
+
+    /// Puts a summary in the conversation's place, for the agent. It is still there to look back on.
+    pub async fn compact(&self, summary: &str) -> Result<()> {
+        ensure!(!summary.trim().is_empty(), "The summary is empty.");
+        self.summing.end().await;
+        let _one = self.sending.lock().await;
+        let agent = self.agent()?.context("There is no conversation to compact.")?;
+        self.harness.compact(&agent, summary.trim())
     }
 
     /// Stops the agent and closes its files.
@@ -377,12 +417,7 @@ async fn forward(
                 bridge.event("retry", json!({}));
             }
             Observation::Held { hold, .. } => {
-                let held = match hold {
-                    None => Value::Null,
-                    Some(Hold::Queued) => json!({"until": null}),
-                    Some(Hold::RateLimited { until }) => json!({"until": until}),
-                };
-                bridge.event("held", json!({"held": held}));
+                bridge.event("held", json!({"held": held(hold)}));
             }
             _ => {}
         }

@@ -7,6 +7,8 @@ export type Script = (say: (event: Record<string, unknown>) => void, body: any) 
 export class Model {
   readonly requests: any[] = []
   readonly scripts: Script[] = []
+  /** How many tokens a call says it was given, if not a few more every time. */
+  tokens: number | null = null
   private server!: Server
   url = ''
 
@@ -28,7 +30,7 @@ export class Model {
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       await script((event) => response.write(`data: ${JSON.stringify(event)}\n\n`), body)
-      const usage = { input_tokens: 10 * this.requests.length, output_tokens: 5 }
+      const usage = { input_tokens: this.tokens ?? 10 * this.requests.length, output_tokens: 5 }
       response.end(`data: ${JSON.stringify({ type: 'response.completed', response: { usage } })}\n\n`)
     })
     await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve))

@@ -3,7 +3,9 @@
 //! it takes, and a change to a note has the text before and after.
 
 use crate::message::written;
+use crate::summary::SUMMARY;
 use erisharness::agent::{Entry, Item};
+use erisharness::provider::Hold;
 use erisharness::tools::Content;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -47,7 +49,7 @@ impl Shown {
             Item::ToolResult { call_id, output } => {
                 json!({"kind": "result", "call": call_id, "failed": output.is_error})
             }
-            Item::Compaction { .. } => json!({"kind": "sums", "text": "Summed up the conversation so far"}),
+            Item::Compaction { summary } => json!({"kind": "sums", "text": summary}),
             _ => return None,
         };
         shown["seq"] = json!(entry.seq);
@@ -58,6 +60,9 @@ impl Shown {
     fn call(&self, name: &str, args: &Value) -> Option<Value> {
         let text = |key: &str| args[key].as_str().unwrap_or_default();
         let does = |text: String, note: Option<&str>| json!({"kind": "does", "text": text, "note": note});
+        if [text("note"), text("to")].contains(&SUMMARY) {
+            return Some(does(if name == "read" { "Read the summary" } else { "Changed the summary" }.into(), None));
+        }
         Some(match name {
             "read" => does(format!("Read {}", title(text("note"))), Some(text("note"))),
             "list" => match text("folder") {
@@ -102,6 +107,15 @@ impl Shown {
             "ask" => json!({"kind": "asks", "text": text("question")}),
             _ => return None,
         })
+    }
+}
+
+/// Why the agent is waiting, if it is.
+pub fn held(hold: Option<Hold>) -> Value {
+    match hold {
+        None => Value::Null,
+        Some(Hold::Queued) => json!({"until": null}),
+        Some(Hold::RateLimited { until }) => json!({"until": until}),
     }
 }
 

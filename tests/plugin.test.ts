@@ -175,7 +175,7 @@ it('shows the logins and the model in the settings', async () => {
   tab.display()
   await vi.waitFor(() => expect(tab.containerEl.querySelectorAll('select')).toHaveLength(2))
   const names = [...tab.containerEl.querySelectorAll('.setting-item-name')].map((name: any) => name.textContent)
-  expect(names).toEqual(['ChatGPT', 'Claude', 'Model', 'Thinking', 'Start over'])
+  expect(names).toEqual(['ChatGPT', 'Claude', 'Model', 'Thinking', 'Clear the conversation'])
   const [models] = tab.containerEl.querySelectorAll('select')
   models.value = 'codex/two'
   models.dispatchEvent(new Event('change'))
@@ -302,3 +302,176 @@ it('goes by prompt.md, and shows the whole prompt just as it is sent', async () 
   app.vault.rename('Prompt.md', 'Notes/prompt.md')
   expect((await ask('go on', 'Three.')).instructions).toBe(instructions)
 }, 15000)
+
+const settled = async (said: string) => {
+  await vi.waitFor(() => expect(plugin.conversation.entries.at(-1)).toMatchObject({ text: said }), 3000)
+  await vi.waitFor(() => expect(plugin.conversation.running).toBe(false))
+}
+const inputs = () => model.requests.at(-1).input.map((item: any) => item.content?.[0]?.text ?? item.output ?? item.name)
+const summing = () => rail().querySelector<HTMLElement>('.wep-summary')
+const ask = (text: string) => {
+  const box = (summing() ?? rail()).querySelector('textarea')!
+  box.value = text
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+}
+const confirm = () => [...summing()!.querySelectorAll('button')].find((found) => found.textContent === 'Compact')!
+
+it('drafts a summary, which both change and talk about, and compacts with what it says then', async () => {
+  const view = await open('Ch/3.md')
+  const compact = () => button('Compact')
+  expect([compact().disabled, button('Clear').disabled]).toEqual([true, true])
+  model.scripts.push(call('write', { to: '@1', text: 'The letter lay there.' }), says('Written.'))
+  type(view, 13, '!!she finds it!!')
+  await settled('Written.')
+  const talked = plugin.conversation.entries.length
+
+  let go = () => {}
+  model.scripts.push(async (say, body) => {
+    say({ type: 'response.output_text.delta', delta: 'Anna finds ' })
+    await new Promise<void>((resolve) => (go = resolve))
+    await says('Anna finds the letter. She is kind.')(say, body)
+  })
+  compact().click()
+  await vi.waitFor(() => expect(plugin.draft.text).toBe('Anna finds '))
+  expect(plugin.layout.open).toBe(true)
+  expect([confirm().disabled, plugin.draft.editor.state.readOnly]).toEqual([true, true])
+  // Nothing else is asked of the agent meanwhile, and the command stays where it was.
+  type(view, 0, '!!go on!!')
+  await vi.waitFor(() => expect(summing()!.querySelector('.wep-error')?.textContent).toContain('Finish with the summary first'))
+  expect(textOf(view)).toBe('!!go on!!She stopped. The letter lay there.')
+  // The stand-in's last piece repeats the first, as no model does; what counts is the finished text.
+  go()
+  await vi.waitFor(() => expect([plugin.draft.writing, plugin.draft.text]).toEqual([false, 'Anna finds the letter. She is kind.']))
+  expect([confirm().disabled, plugin.draft.editor.state.readOnly]).toEqual([false, false])
+  const drafted = model.requests.at(-1)
+  expect(drafted.input.at(-1).content[0].text).toContain('replaced by a summary you write now')
+
+  // The writer changes it, and asks for more.
+  const { editor } = plugin.draft
+  editor.dispatch({ changes: { from: 0, to: 4, insert: 'Ana' } })
+  model.scripts.push(
+    call('edit', { note: '@summary', old: 'She is kind.', new: 'She is cold.' }),
+    call('edit', { note: '@summary', old: 'nowhere', new: 'x' }),
+    call('write', { to: 'Cast', text: 'x' }),
+    call('read', { note: 'Cast' }),
+    says('She is cold now.'),
+  )
+  ask('she is cold, not kind')
+  await vi.waitFor(() => expect(summing()!.textContent).toContain('She is cold now.'), 3000)
+  await vi.waitFor(() => expect(confirm().disabled).toBe(false))
+  expect(plugin.draft.text).toBe('Ana finds the letter. She is cold.')
+  expect(model.requests.at(-1).input.slice(0, drafted.input.length)).toEqual(drafted.input)
+  const read = model.read()
+  expect(read).toMatch(/<message>\nshe is cold, not kind\n<\/message>\n\nThe writer is looking over your summary[^]*<summary>\nAna finds the letter\. She is kind\.\n<\/summary>/)
+  expect(read).toMatch(/Changed\.\n+The summary has no such passage[^]*only @summary can be changed\.\n+Anna is kind\./)
+  expect([...summing()!.querySelectorAll('.wep-does')].map((line) => [line.textContent, line.classList.contains('is-undone')])).toEqual([
+    ['Changed the summary', false],
+    ['Changed the summary', true],
+    ['Wrote 1 word in Cast', true],
+    ['Read Cast', false],
+  ])
+  undo(editor)
+  expect(plugin.draft.text).toBe('Ana finds the letter. She is kind.')
+
+  // It is told how the summary stands only when that is not how it left it.
+  model.scripts.push(call('write', { to: '@summary', text: 'Ana has the letter.' }), says('Shorter.'))
+  ask('shorter')
+  await vi.waitFor(() => expect(summing()!.textContent).toContain('Shorter.'), 3000)
+  expect(inputs().findLast((text: string) => text?.startsWith('<message>'))).toContain('<summary>\nAna finds the letter. She is kind.\n</summary>')
+  await vi.waitFor(() => expect(confirm().disabled).toBe(false))
+  model.scripts.push(says('You are welcome.'))
+  ask('thanks')
+  await vi.waitFor(() => expect(summing()!.textContent).toContain('You are welcome.'), 3000)
+  expect(inputs().at(-1)).toBe('<message>\nthanks\n</message>\n')
+  await vi.waitFor(() => expect(confirm().disabled).toBe(false))
+
+  editor.dispatch({ changes: { from: editor.state.doc.length, insert: ' It is blue.' } })
+  confirm().click()
+  await vi.waitFor(() => expect(summing()).toBeNull())
+  // The conversation is still there to look back on, without what was said beside it.
+  expect(plugin.conversation.entries).toHaveLength(talked + 1)
+  expect(rail().querySelector('.wep-sums')?.textContent).toBe('Compacted the conversation so farAna has the letter. It is blue.')
+  expect(compact().disabled).toBe(true)
+  expect(app.vault.texts.get('Cast.md')).toBe('Anna is kind.')
+  model.scripts.push(says('On we go.'))
+  ask('Go on')
+  await settled('On we go.')
+  expect(inputs()).toHaveLength(2)
+  expect(inputs()[0]).toContain('Summary:\n\nAna has the letter. It is blue.\n\n')
+  expect(inputs()[1]).toContain('Go on')
+}, 20000)
+
+it('leaves the conversation as it was when a summary is cancelled, stopped or fails', async () => {
+  await open('Ch/3.md')
+  plugin.rail.open(true)
+  model.scripts.push(says('Hello.'))
+  ask('Hi')
+  await settled('Hello.')
+  const cancel = () => [...summing()!.querySelectorAll('button')].find((found) => found.textContent === 'Cancel')!.click()
+
+  // It cannot be written.
+  button('Compact').click()
+  await vi.waitFor(() => expect(rail().querySelector('.wep-error')?.textContent).toContain('no script'))
+  expect(summing()).toBeNull()
+
+  // Cancelled while it is being written, and again, once it could not be talked about.
+  model.scripts.push(() => new Promise(() => {}))
+  button('Compact').click()
+  await vi.waitFor(() => expect(model.requests).toHaveLength(3))
+  cancel()
+  await vi.waitFor(() => expect(summing()).toBeNull())
+  model.scripts.push(says('A summary.'))
+  button('Compact').click()
+  await vi.waitFor(() => expect(plugin.draft?.text).toBe('A summary.'))
+  await vi.waitFor(() => expect(confirm().disabled).toBe(false))
+  ask('longer')
+  await vi.waitFor(() => expect(summing()!.querySelector('.wep-error')?.textContent).toContain('no script'))
+  expect([summing()!.querySelector('textarea')!.value, summing()!.querySelector('.wep-bubble')]).toEqual(['longer', null])
+
+  // Stopped halfway through an answer, what the agent changed stays, and it is told so.
+  model.scripts.push(call('edit', { note: '@summary', old: 'A summary.', new: 'A long summary.' }), () => new Promise(() => {}))
+  ask('longer')
+  await vi.waitFor(() => expect(model.requests).toHaveLength(7))
+  expect(confirm().disabled).toBe(true)
+  summing()!.querySelector<HTMLElement>('.wep-stop')!.click()
+  await vi.waitFor(() => expect(confirm().disabled).toBe(false))
+  model.scripts.push(says('Yes.'))
+  ask('is it?')
+  await vi.waitFor(() => expect(summing()!.textContent).toContain('Yes.'))
+  expect(inputs().filter((text: string) => text?.includes('longer'))).toHaveLength(1)
+  expect(inputs().at(-1)).toContain('<summary>\nA long summary.\n</summary>')
+  cancel()
+  await vi.waitFor(() => expect(summing()).toBeNull())
+
+  model.scripts.push(says('Fine.'))
+  ask('Go on')
+  await settled('Fine.')
+  expect(inputs().map((text: string) => text.replace(/<message.*>\n([^]*?)\n<[^]*/, '$1'))).toEqual(['Hi', 'Hello.', 'Go on'])
+}, 20000)
+
+it('clears the conversation once that is confirmed', async () => {
+  await open('Ch/3.md')
+  plugin.rail.open(true)
+  model.scripts.push(says('Hello.'))
+  ask('Hi')
+  await settled('Hello.')
+  const modal = () => document.querySelector('.modal')
+  const answer = (text: string) => [...modal()!.querySelectorAll('button')].find((found) => found.textContent === text)!.click()
+  button('Clear').click()
+  expect(modal()?.textContent).toContain('This can’t be undone.')
+  answer('Cancel')
+  expect([modal(), plugin.conversation.entries.length]).toEqual([null, 2])
+
+  // Even while a summary is being looked over.
+  model.scripts.push(says('A summary.'))
+  button('Compact').click()
+  await vi.waitFor(() => expect(plugin.draft?.writing).toBe(false))
+  plugin.commands.get('clear')()
+  answer('Clear')
+  await vi.waitFor(() => expect([plugin.conversation.entries.length, summing()]).toEqual([0, null]))
+  expect(rail().querySelector('.wep-empty')).toBeTruthy()
+  model.scripts.push(says('Hello again.'))
+  ask('Hi')
+  await settled('Hello again.')
+  expect(inputs()).toHaveLength(1)
+}, 20000)

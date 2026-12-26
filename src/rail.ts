@@ -5,9 +5,10 @@
  * from behind it.
  */
 import { Component, MarkdownView, setIcon, setTooltip, type App } from 'obsidian'
-import type { Conversation, Edit, Stretch } from './conversation'
+import type { Edit, Stretch } from './conversation'
 import { showDiff } from './diff'
-import { Messages } from './messages'
+import { Messages, type Talk } from './messages'
+import { count, SummaryView, type Draft, type Summing } from './summary'
 
 /** How wide the line's own strip is; styles.css has the same. */
 const STRIP = 28
@@ -21,19 +22,15 @@ const EDGE = 4
 const REACH = 16
 
 /** What the line and the messages can have done. */
-export interface Actions {
-  conversation: Conversation
-  send(text: string): Promise<boolean>
-  stop(): void
+export interface Actions extends Talk {
   /** Shows the prompt the agent runs on. */
   showPrompt(): Promise<void>
-  revert(message: number): Promise<void>
-  /** How many of a message's changes can be taken back. */
-  changes(message: number): number
+  /** Has the agent sum the conversation up, for the writer to look over. */
+  compact(): Promise<void>
+  /** Ends the conversation, once the writer has confirmed it. */
+  clear(): void
   /** The note an edit is in now. */
   noteOf(edit: Edit): string | null
-  /** Shows a change where it is now, or a place in a note. */
-  show(note: string | null, call?: string, line?: number): Promise<void>
   /** The message area as it was left. */
   layout: { open: boolean; width: number }
   keepLayout(): void
@@ -63,7 +60,14 @@ export function spread(places: number[], height: number): { tops: number[]; gap:
   return { tops: starts.map((start, index) => start + index * gap), gap }
 }
 
-const count = (number: number) => (number < 1000 ? String(number) : `${Math.round(number / 1000)}k`)
+function welcome(log: HTMLElement): void {
+  const empty = createDiv({ cls: 'wep-empty' })
+  empty.createEl('p', { text: 'Write a command in any note, right where you want it:' })
+  empty.createEl('p').createEl('code', { text: '!!she finds the letter, but doesn’t open it!!' })
+  empty.createEl('p', { text: 'It runs when you type the closing marks. Or write a message here.' })
+  empty.createEl('p', { text: 'What it should always go by, such as voice or tense, goes in a note called prompt.md at the top of the vault.' })
+  log.prepend(empty)
+}
 
 export class Rail extends Component {
   private readonly el = createDiv({ cls: 'wep-rail' })
@@ -75,6 +79,10 @@ export class Rail extends Component {
   private readonly handle = this.strip.createEl('button', { cls: 'wep-handle clickable-icon' })
   private readonly area = this.el.createDiv({ cls: 'wep-area' })
   readonly messages: Messages
+  private readonly compact: HTMLButtonElement
+  private readonly clear: HTMLButtonElement
+  /** The summary being looked over, in place of the messages. */
+  private summary: SummaryView | null = null
   private host: HTMLElement | null = null
   private view: MarkdownView | null = null
   /** The edit whose diff is shown, and what shows it. */
@@ -92,7 +100,18 @@ export class Rail extends Component {
     private readonly actions: Actions,
   ) {
     super()
-    this.messages = this.addChild(new Messages(app, actions, this.area))
+    const el = this.area.createDiv({ cls: 'wep-messages' })
+    const head = el.createDiv({ cls: 'wep-head' })
+    const link = (text: string, about: string, run: () => void) => {
+      const button = head.createEl('button', { cls: 'wep-link', text })
+      setTooltip(button, about)
+      this.registerDomEvent(button, 'click', run)
+      return button
+    }
+    link('Prompt', 'Show everything the agent is told before the conversation', () => void actions.showPrompt())
+    this.compact = link('Compact', 'Put a summary in place of the conversation, once you have looked it over', () => void actions.compact())
+    this.clear = link('Clear', 'Start a new conversation', () => actions.clear())
+    this.messages = this.addChild(new Messages(app, el, actions, 'Message', welcome))
   }
 
   override onload(): void {
@@ -197,8 +216,18 @@ export class Rail extends Component {
     this.resize(this.space, false)
     this.area.inert = !open
     if (changed) this.actions.keepLayout()
-    if (open) this.messages.arrive(focus)
+    if (open) (this.summary ?? this).messages.arrive(focus)
     this.draw()
+  }
+
+  /** Shows a summary to look over in place of the messages, or the messages again. */
+  look(draft: Draft, summing: Summing): void
+  look(draft: null): void
+  look(draft: Draft | null, summing?: Summing): void {
+    if (this.summary) this.removeChild(this.summary)
+    this.summary = draft && summing ? this.addChild(new SummaryView(this.app, this.area, draft, summing)) : null
+    this.area.toggleClass('is-summing', Boolean(this.summary))
+    this.open(draft ? true : this.actions.layout.open)
   }
 
   toggle(): void {
@@ -282,6 +311,10 @@ export class Rail extends Component {
     }
     for (const gone of dots.values()) gone.remove()
 
+    const last = conversation.entries.at(-1)
+    this.compact.disabled = conversation.running || !last || last.kind === 'sums'
+    this.clear.disabled = !last
+
     this.el.toggleClass('is-running', conversation.running)
     this.el.toggleClass('is-asking', conversation.asked)
     this.el.toggleClass('is-failed', Boolean(conversation.error))
@@ -290,7 +323,7 @@ export class Rail extends Component {
     this.handle.setAttr('aria-expanded', String(layout.open))
     setTooltip(this.handle, layout.open ? 'Close the messages' : 'Open the messages', { placement: 'left' })
     const { context, tokens } = conversation
-    const full = context && tokens ? `${count(tokens)} of ${count(context.limit)} tokens, then it sums up the conversation` : 'Nothing in the context yet'
+    const full = context && tokens ? `${count(tokens)} of ${count(context.limit)} tokens, then it compacts the conversation` : 'Nothing in the context yet'
     setTooltip(this.track, full, { placement: 'left' })
   }
 

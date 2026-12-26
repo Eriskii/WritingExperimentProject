@@ -2,19 +2,24 @@
 import type { Desk } from './desk'
 import type { Question } from './protocol'
 import type { Shelf } from './shelf'
+import type { Draft } from './summary'
 import { WHERE, type Tabs, type Where } from './tabs'
 
 const MATCHES = 50
 /** How much of a line a match shows on each side. */
 const AROUND = 120
 
-export async function answer(question: Question, desk: Desk, shelf: Shelf, tabs: Tabs): Promise<unknown> {
+export async function answer(question: Question, desk: Desk, shelf: Shelf, tabs: Tabs, draft: Draft | null): Promise<unknown> {
   if ('texts' in question) {
     return Object.fromEntries(await Promise.all(question.texts.map(async (note) => [note, await desk.text(note)])))
   }
   if ('prompt' in question) {
     const own = shelf.list().find(({ note }) => note.toLowerCase() === 'prompt.md')
     return own ? await desk.text(own.note) : null
+  }
+  if ('summary' in question) {
+    if (!draft) throw new Error('The writer is done with the summary.')
+    return draft.change(question.summary)
   }
   if ('read' in question) {
     const note = shelf.resolve(question.read.note)

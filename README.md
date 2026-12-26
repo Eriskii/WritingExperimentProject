@@ -22,6 +22,11 @@ conversation, looks after the whole vault.
 - **Your own instructions.** What you write in a note called `prompt.md` at the top of the vault is
   added to the agent's instructions, and goes before them where they differ. It applies from your
   next message. **Prompt**, above the messages, shows everything the agent is told.
+- **Compacting.** At 80% of the model's context window the agent sums the conversation up by itself
+  and goes on from its summary. **Compact**, above the messages, does it when you want, and shows you
+  the summary first: change it yourself, or ask the agent to below it, then confirm or cancel. What
+  stands there when you confirm is what the agent goes on with. The conversation stays to look back
+  on, with the summary in it. **Clear** ends the conversation and starts a new one.
 - **Taking things back.** One undo takes back one change in its note. **Revert** under a command
   takes back everything it led to, in every note, moves included, except what you have since made
   your own. It lasts until Obsidian restarts.
@@ -64,6 +69,7 @@ Obsidian  ── plugin (src/) ──stdin/stdout──  helper (agent/) ── 
 | `src/shelf.ts`, `src/vault.ts` | The way to the notes, and what is not one |
 | `src/rail.ts`, `src/diff.ts` | The line, its dots and their diffs, and the sliding |
 | `src/messages.ts`, `src/settings.ts` | The messages, and the settings |
+| `src/summary.ts`, `agent/src/summary.rs` | Compacting by hand: the summary, and the talk about it beside the conversation |
 | `src/conversation.ts` | What was said and done, and how much of the context it fills |
 | `src/helper.ts`, `agent/src/bridge.rs` | The line protocol between the two (`src/protocol.ts`) |
 | `agent/src/prompt.md`, `src/prompt.ts` | The agent's instructions, and showing them |

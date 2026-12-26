@@ -12,7 +12,7 @@ export interface Range {
   to: number
 }
 
-export const changeSet = (change: Change, length: number): ChangeSet => ChangeSet.of(change, length)
+export const changeSet = (change: Change | Change[], length: number): ChangeSet => ChangeSet.of(change, length)
 
 export const applied = (text: string, { from, to, insert }: Change): string => text.slice(0, from) + insert + text.slice(to)
 

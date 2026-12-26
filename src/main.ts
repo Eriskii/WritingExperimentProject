@@ -9,6 +9,7 @@ import { EditorView } from '@codemirror/view'
 import { FileSystemAdapter, MarkdownView, Notice, Plugin, TFile } from 'obsidian'
 import { answer } from './answers'
 import { commands, type Command } from './commands'
+import { Confirm } from './confirm'
 import { Conversation, type Edit } from './conversation'
 import { Desk } from './desk'
 import { Helper } from './helper'
@@ -18,6 +19,7 @@ import { PromptModal } from './prompt'
 import type { Context, Entry, HelperEvent, Place, Prompt } from './protocol'
 import { Rail, type Actions } from './rail'
 import { Settings } from './settings'
+import { Draft, type Summing } from './summary'
 import { WorkspaceTabs } from './tabs'
 import { editorOf, VaultShelf } from './vault'
 
@@ -34,6 +36,8 @@ export default class WritingExperiment extends Plugin implements Actions {
   private helper!: Helper
   private tab!: Settings
   private rail!: Rail
+  /** The summary the writer is looking over, and until then nothing else is asked of the agent. */
+  private draft: Draft | null = null
   private nextMark = 1
   /** Settles once the conversation so far is known, and with it which marks are taken. */
   private recalled = Promise.resolve()
@@ -52,9 +56,9 @@ export default class WritingExperiment extends Plugin implements Actions {
       program: join(vault, this.manifest.dir ?? '', 'writing-experiment-agent'),
       vault,
       event: (event) => (this.events = this.events.then(() => this.take(event)).catch((error) => console.error(error))),
-      answer: (question) => answer(question, this.desk, this.shelf, this.tabs),
+      answer: (question) => answer(question, this.desk, this.shelf, this.tabs, this.draft),
     })
-    this.tab = new Settings(this.app, this, this.helper, () => this.startOver())
+    this.tab = new Settings(this.app, this, this.helper, () => this.clear())
     this.addSettingTab(this.tab)
     this.registerEditorExtension([
       marks,
@@ -70,6 +74,8 @@ export default class WritingExperiment extends Plugin implements Actions {
     this.addCommand({ id: 'messages', name: 'Open or close the messages', callback: () => this.messages(() => this.rail.toggle()) })
     this.addCommand({ id: 'talk', name: 'Write a message to the agent', callback: () => this.messages(() => this.rail.open(true, true)) })
     this.addCommand({ id: 'prompt', name: 'Show the agent’s prompt', callback: () => void this.showPrompt() })
+    this.addCommand({ id: 'compact', name: 'Compact the conversation', callback: () => this.messages(() => void this.compact()) })
+    this.addCommand({ id: 'clear', name: 'Clear the conversation', callback: () => this.clear() })
     this.addCommand({ id: 'stop', name: 'Stop the agent', callback: () => this.stop() })
     this.app.workspace.onLayoutReady(() => {
       // Where the messages were before they moved into the note.
@@ -103,7 +109,8 @@ export default class WritingExperiment extends Plugin implements Actions {
 
   /** Says what went wrong where the writer will see it. */
   private fail(error: unknown): void {
-    this.conversation.fail(message(error))
+    const { talk } = this.draft ?? { talk: this.conversation }
+    talk.fail(message(error))
     this.rail.open(true)
   }
 
@@ -111,6 +118,7 @@ export default class WritingExperiment extends Plugin implements Actions {
 
   private async take(event: HelperEvent): Promise<void> {
     if (event.event === 'writes') return this.desk.stream(event)
+    if (event.event === 'draft') return this.draft?.take(event.of)
     if (event.event === 'account' || event.event === 'login') {
       if (event.event === 'login' && !event.ok) new Notice(event.error ?? 'Signing in failed.', 8000)
       return this.tab.refresh()
@@ -156,6 +164,7 @@ export default class WritingExperiment extends Plugin implements Actions {
     view.dispatch({ changes: { from, to: from + written.length }, annotations: isolateHistory.of('full') })
     const place = this.place(view, note, from, true)
     try {
+      this.free()
       await this.helper.call('send', { kind: 'command', text, place })
     } catch (error) {
       // Nothing was asked of the agent, so the command goes back to where it was.
@@ -174,6 +183,7 @@ export default class WritingExperiment extends Plugin implements Actions {
     const note = view && this.shelf.noteOf(view)
     const place = view && note ? this.place(view, note, view.state.selection.main.head, false) : null
     try {
+      this.free()
       await this.helper.call('send', { kind: 'message', text, place })
       return true
     } catch (error) {
@@ -194,10 +204,95 @@ export default class WritingExperiment extends Plugin implements Actions {
     }
   }
 
-  private async startOver(): Promise<void> {
-    await this.helper.call('start-over')
-    this.desk.forget()
-    this.conversation.load([], false, null)
+  clear(): void {
+    const text = 'The agent forgets it, and what it has read. Your notes stay as they are. This can’t be undone.'
+    new Confirm(this.app, { title: 'Clear the conversation?', text, action: 'Clear' }, () => void this.cleared()).open()
+  }
+
+  private async cleared(): Promise<void> {
+    try {
+      await this.helper.call('clear')
+      await this.events
+      this.look(null)
+      this.desk.forget()
+      this.conversation.load([], false, null)
+    } catch (error) {
+      this.fail(error)
+    }
+  }
+
+  // Compacting
+
+  /** The conversation stays as it is while a summary of it is being looked over. */
+  private free(): void {
+    if (this.draft) throw new Error('Finish with the summary first: compact, or cancel.')
+  }
+
+  async compact(): Promise<void> {
+    if (this.draft) return this.rail.open(true)
+    const draft = new Draft()
+    this.look(draft)
+    // The writer may cancel it while it is being written.
+    const wanted = () => this.draft === draft
+    try {
+      const text = await this.helper.call<string | null>('draft')
+      await this.events
+      if (wanted() && text !== null) draft.written(text)
+    } catch (error) {
+      if (!wanted()) return
+      this.look(null)
+      this.fail(error)
+    }
+  }
+
+  private look(draft: Draft | null): void {
+    this.draft = draft
+    if (draft) this.rail.look(draft, this.summing(draft))
+    else this.rail.look(null)
+  }
+
+  private summing(draft: Draft): Summing {
+    const { talk } = draft
+    const { conversation } = this
+    let sent = 0
+    const end = async (command: string, fields?: Record<string, unknown>) => {
+      try {
+        await this.helper.call(command, fields)
+        await this.events
+        if (this.draft === draft) this.look(null)
+      } catch (error) {
+        talk.fail(message(error))
+      }
+    }
+    const cancel = () => end('drop-draft')
+    return {
+      conversation: talk,
+      replaces: Math.max(0, conversation.tokens - (conversation.context?.instructions ?? 0)),
+      confirm: () => end('compact', { summary: draft.text }),
+      cancel,
+      stop: () => void (draft.writing ? cancel() : this.helper.call('stop-draft').catch((error) => talk.fail(message(error)))),
+      send: async (text) => {
+        if (draft.writing) return false
+        // One sent while the agent is still answering another stops that, and is answered instead.
+        const turn = ++sent
+        const before = [...talk.entries]
+        talk.take({ event: 'state', state: 'running', error: null })
+        try {
+          await this.helper.call('discuss', { text, summary: draft.text })
+          await this.events
+          if (turn === sent) talk.take({ event: 'state', state: 'idle', error: null })
+          return true
+        } catch (error) {
+          await this.events
+          talk.load(before, false, null)
+          talk.fail(message(error))
+          return false
+        }
+      },
+      show: (note, call, line) => this.show(note, call, line),
+      changes: () => 0,
+      revert: async () => {},
+    }
   }
 
   // For the line and the messages

@@ -211,10 +211,34 @@ impl Desk {
 
 async fn read(desk: &Desk, args: &Value) -> Result<String, String> {
     let mut seen = desk.seen.lock().await;
+    let (note, text) = fetch(desk, args).await?;
+    seen.now(&note, Some(&text)).map_err(|error| format!("{error:#}"))?;
+    part(&note, &text, from_line(args))
+}
+
+/// What the tools that change nothing give an agent that will not remember it, so nothing it
+/// reads counts as seen.
+pub async fn aside(desk: &Desk, name: &str, args: &Value) -> Result<String, String> {
+    match name {
+        "read" => {
+            let (note, text) = fetch(desk, args).await?;
+            part(&note, &text, from_line(args))
+        }
+        "list" => list(desk, args).await,
+        "search" => search(desk, args).await,
+        "ask" => Err("Ask them in your reply instead.".into()),
+        _ => Err("Not now: until the writer is done with the summary, only @summary can be changed.".into()),
+    }
+}
+
+/// The note to read, and its text.
+async fn fetch(desk: &Desk, args: &Value) -> Result<(String, String), String> {
     let answer = desk.ask(json!({"read": {"note": required(args, "note")?}})).await?;
-    let (note, text) = (required(&answer, "note")?, required(&answer, "text")?);
-    seen.now(note, Some(text)).map_err(|error| format!("{error:#}"))?;
-    part(note, text, args["from_line"].as_u64().unwrap_or(1).max(1) as usize)
+    Ok((required(&answer, "note")?.to_owned(), required(&answer, "text")?.to_owned()))
+}
+
+fn from_line(args: &Value) -> usize {
+    args["from_line"].as_u64().unwrap_or(1).max(1) as usize
 }
 
 /// The note's lines from `from` on, as many as one read gives.

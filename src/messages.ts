@@ -1,8 +1,19 @@
 /** The messages: what the writer asked, what the agent says and does, and a box to write to it. */
 import { Component, MarkdownRenderer, setIcon, setTooltip, type App } from 'obsidian'
-import type { Shown, Update } from './conversation'
+import type { Conversation, Shown, Update } from './conversation'
 import { dots } from './marks'
-import type { Actions } from './rail'
+
+/** A conversation, and what the writer can do in it. */
+export interface Talk {
+  conversation: Conversation
+  send(text: string): Promise<boolean>
+  stop(): void
+  revert(message: number): Promise<void>
+  /** How many of a message's changes can be taken back. */
+  changes(message: number): number
+  /** Shows a change where it is now, or a place in a note. */
+  show(note: string | null, call?: string, line?: number): Promise<void>
+}
 
 export class Messages extends Component {
   private readonly log: HTMLElement
@@ -14,14 +25,14 @@ export class Messages extends Component {
 
   constructor(
     private readonly app: App,
-    private readonly actions: Actions,
-    parent: HTMLElement,
+    el: HTMLElement,
+    private readonly talk: Talk,
+    /** What the box is for, when the agent has asked nothing. */
+    private readonly hint: string,
+    /** What the log says while it is empty. */
+    private readonly empty?: (log: HTMLElement) => void,
   ) {
     super()
-    const el = parent.createDiv({ cls: 'wep-messages' })
-    const prompt = el.createDiv({ cls: 'wep-head' }).createEl('button', { cls: 'wep-link', text: 'Prompt' })
-    setTooltip(prompt, 'Show everything the agent is told before the conversation')
-    this.registerDomEvent(prompt, 'click', () => void actions.showPrompt())
     this.log = el.createDiv({ cls: 'wep-log' })
     this.saying = this.log.createDiv({ cls: 'wep-says' })
     const foot = el.createDiv({ cls: 'wep-foot' })
@@ -41,7 +52,7 @@ export class Messages extends Component {
       event.preventDefault()
       void this.send()
     })
-    this.register(this.actions.conversation.on((update) => this.update(update)))
+    this.register(this.talk.conversation.on((update) => this.update(update)))
     this.update({ kind: 'reset' })
   }
 
@@ -61,19 +72,19 @@ export class Messages extends Component {
     if (!text) return
     this.input.value = ''
     this.fitInput()
-    if (await this.actions.send(text)) return
+    if (await this.talk.send(text)) return
     this.input.value ||= text
     this.fitInput()
   }
 
   private update(update: Update): void {
-    const { conversation } = this.actions
+    const { conversation } = this.talk
     // Stays at the end, unless the writer has scrolled up to read.
     const following = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 40
     if (update.kind === 'reset') {
       this.log.replaceChildren(this.saying)
       for (const entry of conversation.entries) this.add(entry)
-      if (!conversation.entries.length) this.welcome()
+      if (!conversation.entries.length) this.empty?.(this.log)
     } else if (update.kind === 'entry') {
       this.log.find('.wep-empty')?.remove()
       this.add(update.entry)
@@ -84,19 +95,10 @@ export class Messages extends Component {
       }
     }
     this.saying.setText(conversation.saying)
-    this.input.placeholder = conversation.asked ? 'Your answer' : 'Message'
+    this.input.placeholder = conversation.asked ? 'Your answer' : this.hint
     this.showStatus()
     this.showReverts()
     if (following || update.kind === 'reset') this.log.scrollTop = this.log.scrollHeight
-  }
-
-  private welcome(): void {
-    const empty = createDiv({ cls: 'wep-empty' })
-    empty.createEl('p', { text: 'Write a command in any note, right where you want it:' })
-    empty.createEl('p').createEl('code', { text: '!!she finds the letter, but doesn’t open it!!' })
-    empty.createEl('p', { text: 'It runs when you type the closing marks. Or write a message here.' })
-    empty.createEl('p', { text: 'What it should always go by, such as voice or tense, goes in a note called prompt.md at the top of the vault.' })
-    this.log.prepend(empty)
   }
 
   private add(entry: Shown): void {
@@ -114,33 +116,31 @@ export class Messages extends Component {
         line.dataset.message = String(entry.seq)
         line.createDiv({ cls: 'wep-bubble', text: entry.text })
         const { note, line: at } = entry
-        if (note && entry.kind === 'command') link(`in ${note.replace(/\.md$/, '')}`, () => this.actions.show(note, undefined, at))
+        if (note && entry.kind === 'command') link(`in ${note.replace(/\.md$/, '')}`, () => this.talk.show(note, undefined, at))
         break
       }
       case 'says':
       case 'asks':
         void MarkdownRenderer.render(this.app, entry.text, line, '', this)
         break
-      case 'thinks': {
-        const thought = line.createEl('details')
-        thought.createEl('summary', { text: 'Thought about it' })
-        void MarkdownRenderer.render(this.app, entry.text, thought, '', this)
+      case 'thinks':
+      case 'sums': {
+        const more = line.createEl('details')
+        more.createEl('summary', { text: entry.kind === 'thinks' ? 'Thought about it' : 'Compacted the conversation so far' })
+        void MarkdownRenderer.render(this.app, entry.text, more, '', this)
         break
       }
       case 'does': {
         const { note, call } = entry
-        if (note) link(entry.text, () => this.actions.show(note, call))
+        if (note) link(entry.text, () => this.talk.show(note, call))
         else line.setText(entry.text)
-        break
       }
-      case 'sums':
-        line.setText(entry.text)
     }
   }
 
   /** What is going on now, and what can be done about it. */
   private showStatus(): void {
-    const { running, held, error } = this.actions.conversation
+    const { running, held, error } = this.talk.conversation
     this.status.empty()
     if (error) this.status.createDiv({ cls: 'wep-error', text: error })
     if (!running) return
@@ -148,7 +148,7 @@ export class Messages extends Component {
     now.append(dots(now))
     const until = held?.until && new Date(held.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     now.createSpan({ text: until ? `Rate limited until ${until}` : held ? 'Waiting its turn' : 'Working' })
-    now.createEl('button', { cls: 'wep-stop', text: 'Stop' }).addEventListener('click', () => this.actions.stop())
+    now.createEl('button', { cls: 'wep-stop', text: 'Stop' }).addEventListener('click', () => this.talk.stop())
   }
 
   /** A button to take back what a message led to, once the agent is done and while there is something to take back. */
@@ -156,10 +156,10 @@ export class Messages extends Component {
     for (const line of this.log.findAll('[data-message]')) {
       line.find('.wep-revert')?.remove()
       const message = Number(line.dataset.message)
-      const changes = this.actions.changes(message)
-      if (!changes || this.actions.conversation.running) continue
+      const changes = this.talk.changes(message)
+      if (!changes || this.talk.conversation.running) continue
       const revert = line.createEl('button', { cls: 'wep-link wep-revert', text: changes === 1 ? 'Revert 1 change' : `Revert ${changes} changes` })
-      revert.addEventListener('click', () => void this.actions.revert(message))
+      revert.addEventListener('click', () => void this.talk.revert(message))
     }
   }
 }

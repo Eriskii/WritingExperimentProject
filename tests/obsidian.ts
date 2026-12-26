@@ -145,6 +145,11 @@ export class Component {
     if (this.loaded) child.load()
     return child
   }
+  removeChild<T extends Component>(child: T): T {
+    this.children.splice(this.children.indexOf(child), 1)
+    child.unload()
+    return child
+  }
   register(end: () => void) {
     this.ends.push(end)
   }
@@ -338,7 +343,7 @@ export class Setting {
   }
   addButton(set: (button: any) => void) {
     const el = this.control.createEl('button')
-    const button = { setButtonText: (text: string) => (el.setText(text), button), onClick: (run: () => void) => (el.addEventListener('click', run), button) }
+    const button = { setButtonText: (text: string) => (el.setText(text), button), setClass: (name: string) => (el.classList.add(name), button), onClick: (run: () => void) => (el.addEventListener('click', run), button) }
     set(button)
     return this
   }

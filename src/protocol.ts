@@ -20,7 +20,7 @@ export type Entry = { seq: number; size: number } & (
   | { kind: 'command' | 'message'; text: string; note?: string; line?: number }
   | { kind: 'says' | 'thinks' | 'asks'; text: string; call?: string }
   | { kind: 'does'; text: string; note?: string | null; call?: string; change?: Diff }
-  /** The conversation before it was summed up, and is out of the context. */
+  /** The summary that took the place of everything before it in the context. */
   | { kind: 'sums'; text: string }
   | { kind: 'result'; call: string; failed: boolean }
 )
@@ -65,7 +65,14 @@ export interface Writes {
   done: boolean
 }
 
+/** What is said about the summary being drafted: as in the conversation, but beside it. */
+export type TalkEvent = Extract<HelperEvent, { event: 'entry' | 'says' | 'retry' | 'held' }>
+
+/** How the agent changes that summary: a passage of it, all of it, or not at all, to read it. */
+export type SummaryChange = { old: unknown; new: unknown } | { text: unknown } | Record<string, never>
+
 export type HelperEvent =
+  | { event: 'draft'; of: TalkEvent }
   | { event: 'state'; state: 'idle' | 'running' | 'failed'; error: string | null }
   | { event: 'entry'; entry: Entry }
   | { event: 'context'; context: Context }
@@ -88,6 +95,7 @@ export type Question =
   | { texts: string[] }
   /** The writer's standing instructions. */
   | { prompt: true }
+  | { summary: SummaryChange }
   | { read: { note: string } }
   | { list: { folder?: string | null } }
   | { search: { query: string; folder?: string | null } }

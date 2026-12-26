@@ -434,8 +434,73 @@
 
 .wep-head {
   display: flex;
+  flex-shrink: 0;
+  align-items: center;
   justify-content: flex-end;
+  gap: var(--size-4-3);
   padding: var(--size-4-3) var(--size-4-4) 0 var(--size-4-2);
+}
+
+/* The summary, in place of the messages while the writer looks it over. */
+.wep-area.is-summing > .wep-messages:not(.wep-summary) {
+  display: none;
+}
+
+.wep-title {
+  flex: 1;
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+}
+
+.wep-summary .wep-head {
+  gap: var(--size-4-2);
+}
+
+.wep-summary-about {
+  flex-shrink: 0;
+  padding: var(--size-4-2) var(--size-4-4) var(--size-4-3) var(--size-4-2);
+  color: var(--text-muted);
+}
+
+.wep-summary-text {
+  flex: 3 1 0;
+  min-height: 0;
+  margin: 0 var(--size-4-4) var(--size-4-3) var(--size-4-2);
+  overflow: hidden;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary-alt);
+}
+
+.wep-summary-text:focus-within {
+  border-color: var(--background-modifier-border-focus);
+}
+
+.wep-summary-text .cm-editor {
+  height: 100%;
+  outline: none;
+}
+
+.wep-summary-text .cm-scroller {
+  overflow: auto;
+  font-family: var(--font-text);
+  line-height: var(--line-height-normal);
+}
+
+.wep-summary-text .cm-content {
+  padding: var(--size-4-3);
+  caret-color: var(--caret-color);
+}
+
+.wep-summary-text .cm-line {
+  padding: 0;
+}
+
+/* What is said about it takes room from it, up to a point. */
+.wep-summary .wep-log {
+  flex: 0 1 auto;
+  max-height: 40%;
+  padding-block: 0 var(--size-4-3);
 }
 
 /* Everything the agent is told, as it is sent. */
@@ -501,7 +566,12 @@
   cursor: var(--cursor-link);
 }
 
-.wep-rail button.wep-link:hover {
+.wep-rail button.wep-link:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.wep-rail button.wep-link:not(:disabled):hover {
   color: var(--text-accent);
   text-decoration: underline;
 }

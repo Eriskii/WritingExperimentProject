@@ -8,6 +8,7 @@ mod message;
 mod seen;
 mod shown;
 mod stream;
+mod summary;
 mod tools;
 mod writer;
 
@@ -108,7 +109,18 @@ async fn handle(writer: &Arc<Writer>, accounts: &Accounts, message: &Value) -> R
             Ok(Value::Null)
         }
         "stop" => writer.stop().map(|()| Value::Null),
-        "start-over" => writer.start_over().await.map(|()| Value::Null),
+        "clear" => writer.clear().await.map(|()| Value::Null),
+        "draft" => writer.draft().await,
+        "discuss" => writer.discuss(text("text")?, text("summary")?).await.map(|()| Value::Null),
+        "stop-draft" => {
+            writer.stop_draft();
+            Ok(Value::Null)
+        }
+        "drop-draft" => {
+            writer.drop_draft().await;
+            Ok(Value::Null)
+        }
+        "compact" => writer.compact(text("summary")?).await.map(|()| Value::Null),
         "accounts" => Ok(json!(accounts.snapshots())),
         "models" => writer.models().await,
         "choose" => writer.choose(field(message, "choice")?).await,
