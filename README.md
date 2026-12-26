@@ -17,7 +17,8 @@ conversation, looks after the whole vault.
 - **The line** down the right of the note is the agent's context window, filling from the top.
   Lengths on it are tokens: thick where the agent read, dotted where it thought, thin for messages.
   Each dot is a change it made: filled if it is in this note, hollow if it is in another. Click one
-  for its diff. The line stands for the first 40,000 tokens to begin with, fading out at the end,
+  for its diff. Where there are too many to tell apart, those made close together share a larger dot,
+  which steps through them. The line stands for the first 40,000 tokens to begin with, fading out at the end,
   and for twice as many each time it fills up. Once it stands for the whole context and is full, the
   conversation is summed up and the line starts again.
 - **The ring** under the line closes as the context fills. Hover it for how many tokens there are, or

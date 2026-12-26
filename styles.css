@@ -186,7 +186,7 @@
   }
 }
 
-/* A change to a note: filled when it is in this one. The button is larger than its dot. */
+/* A change to a note, or several: filled when it is in this one. The button is larger than its dot. */
 .wep-strip button.wep-dot {
   position: absolute;
   left: 4px;
@@ -228,6 +228,11 @@
 .wep-dot:hover::before,
 .wep-dot.is-shown::before {
   transform: scale(1.5);
+}
+
+.wep-dot.is-many:hover::before,
+.wep-dot.is-many.is-shown::before {
+  transform: scale(1.25);
 }
 
 .wep-strip button.wep-dot:focus-visible {
@@ -402,6 +407,30 @@
 
 .wep-context-parts > :nth-child(even) {
   text-align: right;
+}
+
+.wep-diff-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-1);
+  margin: -4px 0 var(--size-2-2) -6px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wep-diff-steps button {
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+}
+
+.wep-diff-steps svg {
+  width: 16px;
+  height: 16px;
+}
+
+.wep-diff-steps button:disabled {
+  opacity: 0.4;
 }
 
 .wep-diff-head {

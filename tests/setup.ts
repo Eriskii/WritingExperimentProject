@@ -7,3 +7,6 @@ globalThis.ResizeObserver ??= class {
 }
 Range.prototype.getClientRects = () => [] as unknown as DOMRectList
 Range.prototype.getBoundingClientRect = () => nothing
+
+// Nothing is laid out here, but the line down a note needs a height for what is on it.
+Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 600 })

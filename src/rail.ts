@@ -1,13 +1,13 @@
 /**
  * The line down the right of a note: the agent's context window, filling from the top. Its
  * stretches are what the agent read, thought and was told, as long as the room they take, with a
- * dot for each change it made to a note. It is also the edge of the message area, which slides out
+ * dot for each change it made to a note, or for several close together. It is also the edge of the message area, which slides out
  * from behind it.
  */
 import type { EditorView } from '@codemirror/view'
 import { Component, MarkdownView, setIcon, setTooltip, type App } from 'obsidian'
 import { AsideView, type Siding } from './aside'
-import type { Edit, Kind, Stretch } from './conversation'
+import type { Edit, Kind, Line, Stretch } from './conversation'
 import { showDiff } from './diff'
 import { Messages, type Talk } from './messages'
 import { waiting, type Queuing } from './queue'
@@ -18,9 +18,14 @@ const STRIP = 28
 const NARROWEST = 240
 /** Let go of narrower than this, the message area closes. */
 const CLOSES = 160
-/** How far apart dots are at least when there is room, and how far from the ends. */
-const GAP = 8
+/** How large the dot of one change is, and how large one of many gets. */
+const DOT = 7
+const BIGGEST = 13
+/** How far dots stay from the ends of the line. */
 const EDGE = 4
+/** How much of the used line there is for each dot, and how many dots there can be whatever is used. */
+const ROOM = 36
+const FEW = 5
 /** How tall a dot's button is when there is room. */
 const REACH = 16
 /** A selection has to stand this long, in milliseconds, before the button that quotes it shows. */
@@ -46,28 +51,57 @@ export interface Actions extends Talk, Queuing {
   keepLayout(): void
 }
 
+/** A dot on the line: a change, or several made close together. */
+export interface Dot {
+  edits: Edit[]
+  top: number
+  size: number
+}
+
 /**
- * Where dots go down a line of some height: where they belong, unless that is too close together.
- * Then they are moved apart around it, no further than they have to be, and when there are too
- * many for that they share the line evenly.
+ * The dots for the changes on a line of some height, used down to `end`. Where there are more
+ * changes than the line has room for, those closest together share a dot, so that the line still
+ * shows between them.
  */
-export function spread(places: number[], height: number): { tops: number[]; gap: number } {
-  const gap = Math.min(GAP, Math.max(0, height - 2 * EDGE) / Math.max(1, places.length - 1))
-  // With each dot moved up by the gaps before it, dots that are too close are out of order, and
-  // such a run goes to its middle.
+export function dotsOf(edits: Line['edits'], end: number, height: number): Dot[] {
+  const groups = edits.map(({ edit, at }) => ({ edits: [edit], from: at * height, to: at * height }))
+  const most = Math.max(1, Math.min(Math.max(FEW, Math.floor((end * height) / ROOM)), Math.floor((height - 2 * EDGE) / (BIGGEST + 1))))
+  while (groups.length > most) {
+    let closest = 1
+    const length = (index: number) => groups[index].to - groups[index - 1].from
+    for (let index = 2; index < groups.length; index++) if (length(index) < length(closest)) closest = index
+    const [{ edits, to }] = groups.splice(closest, 1)
+    groups[closest - 1].edits.push(...edits)
+    groups[closest - 1].to = to
+  }
+  const sizes = groups.map(({ edits }) => Math.min(BIGGEST, Math.round(DOT + 2 * Math.log2(edits.length))))
+  const places = groups.map(({ from, to }) => (from + to) / 2)
+  return spread(places, sizes, height).map((top, index) => ({ edits: groups[index].edits, top, size: sizes[index] }))
+}
+
+/**
+ * Where dots of some sizes go down a line: where they belong, unless they would touch. Then they
+ * are moved apart around it, no further than they have to be.
+ */
+export function spread(places: number[], sizes: number[], height: number): number[] {
+  // How far each dot is at least from the first.
+  const offsets = sizes.map(() => 0)
+  for (let index = 1; index < sizes.length; index++) offsets[index] = offsets[index - 1] + (sizes[index - 1] + sizes[index]) / 2 + 1
+  // With each dot moved up by its offset, dots that are too close are out of order, and such a run
+  // goes to its middle.
   const runs: { sum: number; dots: number }[] = []
   const middle = ({ sum, dots }: { sum: number; dots: number }) => sum / dots
   for (const [index, place] of places.entries()) {
-    let run = { sum: place * height - index * gap, dots: 1 }
+    let run = { sum: place - offsets[index], dots: 1 }
     while (runs.length && middle(runs.at(-1)!) > middle(run)) {
       const { sum, dots } = runs.pop()!
       run = { sum: run.sum + sum, dots: run.dots + dots }
     }
     runs.push(run)
   }
-  const last = height - EDGE - (places.length - 1) * gap
+  const last = height - EDGE - (offsets.at(-1) ?? 0)
   const starts = runs.flatMap((run) => Array<number>(run.dots).fill(Math.max(EDGE, Math.min(last, middle(run)))))
-  return { tops: starts.map((start, index) => start + index * gap), gap }
+  return starts.map((start, index) => start + offsets[index])
 }
 
 function welcome(log: HTMLElement): void {
@@ -86,6 +120,7 @@ export class Rail extends Component {
   private readonly stretches = this.track.createDiv()
   private readonly end = this.track.createDiv({ cls: 'wep-end' })
   private readonly dots = this.track.createDiv()
+  private drawn: Dot[] = []
   private readonly handle = this.strip.createEl('button', { cls: 'wep-handle clickable-icon' })
   /** Sends what is queued while the messages, where the queue is, are shut. */
   private readonly sender = this.strip.createEl('button', { cls: 'wep-sender mod-cta' })
@@ -350,25 +385,26 @@ export class Rail extends Component {
     const { conversation, layout } = this.actions
     const { whole, end, stretches, edits } = conversation.line
     const height = this.track.clientHeight
-    const { tops, gap } = spread(
-      edits.map(({ at }) => at),
-      height,
-    )
+    this.drawn = dotsOf(edits, end, height)
     this.track.toggleClass('is-part', !whole)
     this.drawStretches(stretches, height)
     this.end.style.top = `${end * height}px`
-    this.track.style.setProperty('--wep-dot', `${Math.max(3, gap - 1)}px`)
     const here = this.view?.file?.path
     const dots = new Map([...this.dots.children].map((dot) => [(dot as HTMLElement).dataset.call, dot as HTMLElement]))
-    for (const [index, { edit }] of edits.entries()) {
-      const dot = dots.get(edit.call) ?? this.dot(edit)
-      dots.delete(edit.call)
-      dot.style.top = `${tops[index]}px`
-      const apart = Math.min(tops[index] - (tops[index - 1] ?? -Infinity), (tops[index + 1] ?? Infinity) - tops[index])
+    for (const [index, { edits, top, size }] of this.drawn.entries()) {
+      const [{ call }] = edits
+      const dot = dots.get(call) ?? this.dot(call)
+      dots.delete(call)
+      dot.style.top = `${top}px`
+      const apart = Math.min(top - (this.drawn[index - 1]?.top ?? -Infinity), (this.drawn[index + 1]?.top ?? Infinity) - top)
       dot.style.setProperty('--wep-reach', `${Math.min(REACH, apart)}px`)
-      dot.toggleClass('is-here', this.actions.noteOf(edit) === here)
-      dot.toggleClass('is-reverted', Boolean(edit.reverted))
-      dot.toggleClass('is-shown', this.shown?.call === edit.call)
+      dot.style.setProperty('--wep-dot', `${size}px`)
+      const stands = edits.filter(({ reverted }) => !reverted)
+      dot.toggleClass('is-many', edits.length > 1)
+      dot.toggleClass('is-here', (stands.length ? stands : edits).some((edit) => this.actions.noteOf(edit) === here))
+      dot.toggleClass('is-reverted', !stands.length)
+      dot.toggleClass('is-shown', edits.some(({ call }) => call === this.shown?.call))
+      setTooltip(dot, this.about(edits), { placement: 'left' })
     }
     for (const gone of dots.values()) gone.remove()
 
@@ -415,17 +451,56 @@ export class Rail extends Component {
     while (this.stretches.children.length > stretches.length) this.stretches.lastElementChild!.remove()
   }
 
-  private dot(edit: Edit): HTMLElement {
+  /** A dot, known by the first of its changes. */
+  private dot(call: string): HTMLElement {
     const dot = this.dots.createEl('button', { cls: 'wep-dot' })
-    dot.dataset.call = edit.call
-    setTooltip(dot, edit.text, { placement: 'left' })
-    dot.addEventListener('click', () => (this.shown?.call === edit.call ? this.hideDiff() : this.showDiff(edit, dot)))
+    dot.dataset.call = call
+    dot.addEventListener('click', () => {
+      if (dot.hasClass('is-shown')) return this.hideDiff()
+      this.showDiffs(this.drawn.find(({ edits }) => edits[0].call === call)!.edits, dot)
+    })
     return dot
   }
 
-  private showDiff(edit: Edit, dot: HTMLElement): void {
+  /** What a dot is of. */
+  private about(edits: Edit[]): string {
+    if (edits.length === 1) return edits[0].text
+    const notes = [...new Set(edits.map((edit) => (this.actions.noteOf(edit) ?? edit.note ?? '').replace(/\.md$/, '')))].filter(Boolean)
+    const more = notes.length > 3 ? `, and ${notes.length - 3} more` : ''
+    return `${edits.length} changes in ${notes.slice(0, 3).join(', ')}${more}`
+  }
+
+  /** Shows what a dot's changes changed, one at a time. */
+  private showDiffs(edits: Edit[], dot: HTMLElement): void {
     this.hideDiff()
     const el = this.el.createDiv({ cls: 'wep-pop wep-diff' })
+    const show = (index: number) => {
+      el.empty()
+      if (edits.length > 1) {
+        const steps = el.createDiv({ cls: 'wep-diff-steps' })
+        const step = (icon: string, name: string, to: number) => {
+          const button = steps.createEl('button', { cls: 'clickable-icon' })
+          setIcon(button, icon)
+          setTooltip(button, name)
+          button.disabled = !edits[to]
+          button.addEventListener('click', () => {
+            show(to)
+            // The same button again, to go on with.
+            const again = el.querySelectorAll<HTMLButtonElement>('.wep-diff-steps button')
+            ;[again[Number(to > index)], again[Number(to < index)]].find(({ disabled }) => !disabled)?.focus()
+          })
+        }
+        step('chevron-left', 'The change before', index - 1)
+        steps.createSpan({ text: `${index + 1} of ${edits.length}` })
+        step('chevron-right', 'The change after', index + 1)
+      }
+      this.fillDiff(el, edits[index])
+      this.pop(edits[index].call, el, dot)
+    }
+    show(0)
+  }
+
+  private fillDiff(el: HTMLElement, edit: Edit): void {
     const head = el.createDiv({ cls: 'wep-diff-head' })
     head.createDiv({ cls: 'wep-diff-title', text: edit.reverted ? `${edit.text} (reverted)` : edit.text })
     const show = head.createEl('button', { cls: 'wep-link', text: 'Show in note' })
@@ -436,13 +511,14 @@ export class Rail extends Component {
     const asked = this.actions.conversation.askedFor(edit)
     if (asked) el.createDiv({ cls: 'wep-diff-for', text: asked })
     showDiff(el.createDiv({ cls: 'wep-diff-text' }), edit.change)
-    this.pop(edit.call, el, dot)
   }
 
   /** Pops something up level with what it belongs to, as far as the pane allows. */
   private pop(call: string | null, el: HTMLElement, by: HTMLElement): void {
     const middle = by.getBoundingClientRect().top - this.el.getBoundingClientRect().top
-    el.style.top = `${Math.max(8, Math.min(middle - 24, this.el.clientHeight - this.covered - el.offsetHeight - 8))}px`
+    // Once up, it only moves if it has to, so what the writer clicks in it stays under the pointer.
+    const level = this.shown?.el === el ? parseFloat(el.style.top) : middle - 24
+    el.style.top = `${Math.max(8, Math.min(level, this.el.clientHeight - this.covered - el.offsetHeight - 8))}px`
     this.shown = { call, el }
     this.draw()
   }

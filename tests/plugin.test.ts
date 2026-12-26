@@ -103,6 +103,33 @@ it('has a dot for each change, which shows what changed', async () => {
   expect(dots.map((dot) => dot.classList.contains('is-here'))).toEqual([false, true])
 })
 
+it('has many changes made close together share a dot, which goes through them', async () => {
+  const view = await open('Ch/3.md')
+  const words = ['kind', 'cold', 'tired', 'late', 'lost', 'sure', 'sorry', 'home']
+  const changes = words.slice(1).map((word, index) => call('edit', { note: 'Cast', old: words[index], new: word }))
+  model.scripts.push(call('write', { to: '@1', text: 'Rain.' }), ...changes, says('Done.'))
+  type(view, 13, '!!go on!!')
+  await settled('Done.')
+  const dots = [...rail().querySelectorAll<HTMLElement>('.wep-dot')]
+  expect(dots.length).toBeLessThan(8)
+  const shared = dots.find((dot) => dot.classList.contains('is-many') && !dot.classList.contains('is-here'))!
+  const [, size] = /^(\d) changes in Cast$/.exec(shared.getAttribute('aria-label')!)!
+  shared.click()
+  const steps = () => [...rail().querySelectorAll<HTMLButtonElement>('.wep-diff-steps button')]
+  const now = () => [rail().querySelector('.wep-diff-steps')?.textContent, rail().querySelector('.wep-diff-text')?.textContent]
+  const [, text] = now()
+  expect([now()[0], steps().map(({ disabled }) => disabled), shared.classList.contains('is-shown')]).toEqual([`1 of ${size}`, [true, false], true])
+  steps()[1].click()
+  expect([now()[0], rail().querySelectorAll('.wep-diff').length, shared.classList.contains('is-shown')]).toEqual([`2 of ${size}`, 1, true])
+  expect(now()[1]).not.toBe(text)
+  // The keyboard goes on from the same button, unless that was the last of them.
+  expect(document.activeElement).toBe(steps()[Number(size) > 2 ? 1 : 0])
+  steps()[0].click()
+  expect(now()).toEqual([`1 of ${size}`, text])
+  shared.click()
+  expect(rail().querySelector('.wep-diff')).toBeNull()
+}, 15000)
+
 it('slides open and shut, by its handle, by dragging and by itself, and stays as it was left', async () => {
   await open('Ch/3.md')
   const host = document.querySelector<HTMLElement>('.view-content')!

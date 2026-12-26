@@ -1,17 +1,40 @@
 import { expect, it } from 'vitest'
-import { Conversation } from '../src/conversation'
+import { Conversation, type Edit } from '../src/conversation'
 import type { Entry } from '../src/protocol'
-import { spread } from '../src/rail'
+import { dotsOf, spread, type Dot } from '../src/rail'
 
 it('puts dots where they belong, and only just apart', () => {
-  expect(spread([], 400)).toEqual({ tops: [], gap: 8 })
-  expect(spread([0.25, 0.5, 0.75], 400).tops).toEqual([100, 200, 300])
+  const small = (...places: number[]) => spread(places, places.map(() => 7), 400)
+  expect(small()).toEqual([])
+  expect(small(100, 200, 300)).toEqual([100, 200, 300])
   // Too close together, they move apart around where they belong, and no others do.
-  expect(spread([0.25, 0.5, 0.5, 0.5, 0.75], 400).tops).toEqual([100, 192, 200, 208, 300])
+  expect(small(100, 200, 200, 200, 300)).toEqual([100, 192, 200, 208, 300])
   // At the ends they stay on the line.
-  expect(spread([0, 0, 0.5, 1, 1], 400).tops).toEqual([4, 12, 200, 388, 396])
-  const many = spread(Array.from({ length: 101 }, () => 0.5), 208)
-  expect([many.gap, many.tops[0], many.tops[100]]).toEqual([2, 4, 204])
+  expect(small(0, 0, 200, 400, 400)).toEqual([4, 12, 200, 388, 396])
+  // Larger ones take more room.
+  expect(spread([200, 200], [13, 7], 400)).toEqual([194.5, 205.5])
+})
+
+it('has changes share a dot only where the line has no room for them all', () => {
+  const at = (...places: number[]) => places.map((at, index) => ({ at, edit: { call: String(index) } as Edit }))
+  const calls = (dots: Dot[]) => dots.map(({ edits }) => edits.map(({ call }) => call).join(''))
+  // A few are never too many, however little of the line is used.
+  expect(calls(dotsOf(at(0.01, 0.01, 0.01, 0.02, 0.02), 0.02, 500))).toEqual(['0', '1', '2', '3', '4'])
+  // Here there is room for six, so the closest go together, where they are.
+  const dots = dotsOf(at(0.05, 0.1, 0.1, 0.1, 0.15, 0.2, 0.25, 0.29), 0.44, 500)
+  expect(calls(dots)).toEqual(['0', '123', '4', '5', '6', '7'])
+  expect(dots.map(({ top, size }) => [Math.round(top), size])).toEqual([[25, 7], [50, 10], [75, 7], [100, 7], [125, 7], [145, 7]])
+
+  // However many there are, the line shows between them, and no change is lost.
+  const many = dotsOf(at(...Array.from({ length: 400 }, (_, index) => (0.75 * index) / 400)), 0.75, 900)
+  expect(many.length).toBe(18)
+  expect(many.flatMap(({ edits }) => edits)).toHaveLength(400)
+  expect(many.reduce((sum, { size }) => sum + size, 0)).toBeLessThan((0.75 * 900) / 2.5)
+  for (const [index, { top, size }] of many.entries()) {
+    if (index) expect(top - many[index - 1].top).toBeGreaterThan((size + many[index - 1].size) / 2)
+  }
+  // Nor do they run off a line with hardly any height.
+  for (const height of [0, 20, 60]) expect(dotsOf(at(0.5, 0.5, 0.5, 0.5, 0.5, 0.5), 0.6, height).every(({ top }) => top >= 4 && top <= Math.max(4, height - 4))).toBe(true)
 })
 
 const does = (seq: number, size: number, call: string, change = true): Entry => ({
