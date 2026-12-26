@@ -1,0 +1,91 @@
+/** What the plugin and its helper (agent/) say to each other, as `agent/src/bridge.rs` has it. */
+
+/** Where a message was written. */
+export interface Place {
+  note: string
+  line: number
+  mark: string
+  before: string
+  after: string
+}
+
+/** What a change put in place of what. */
+export interface Diff {
+  old: string
+  new: string
+}
+
+/** What was said and done, as `agent/src/shown.rs` has it. `size` is about how many tokens of the context it takes. */
+export type Entry = { seq: number; size: number } & (
+  | { kind: 'command' | 'message'; text: string; note?: string; line?: number }
+  | { kind: 'says' | 'thinks' | 'asks'; text: string; call?: string }
+  | { kind: 'does'; text: string; note?: string | null; call?: string; change?: Diff }
+  /** The conversation before it was summed up, and is out of the context. */
+  | { kind: 'sums'; text: string }
+  | { kind: 'result'; call: string; failed: boolean }
+)
+
+/** How full the agent's context is, in tokens. At `limit` the conversation is summed up. */
+export interface Context {
+  /** After which entry it held how many, counted at every model call since the conversation was last summed up. */
+  points: [after: number, tokens: number][]
+  limit: number
+  /** About how many of them are its instructions. */
+  instructions: number
+}
+
+export interface Account {
+  providerId: 'openai' | 'anthropic'
+  providerLabel: string
+  status: 'signed-out' | 'login-pending' | 'connected' | 'error'
+  email: string | null
+  plan: string | null
+  detail: string | null
+}
+
+export interface Choice {
+  provider: string
+  model: string
+  effort: string | null
+}
+
+export interface Model {
+  provider: string
+  id: string
+  name: string
+  efforts: string[]
+}
+
+/** The next piece of a write or an edit the model is still making. */
+export interface Writes {
+  call: string
+  tool: 'write' | 'edit'
+  field: string
+  text: string
+  done: boolean
+}
+
+export type HelperEvent =
+  | { event: 'state'; state: 'idle' | 'running' | 'failed'; error: string | null }
+  | { event: 'entry'; entry: Entry }
+  | { event: 'context'; context: Context }
+  | { event: 'says'; text: string }
+  | ({ event: 'writes' } & Writes)
+  | { event: 'retry' }
+  | { event: 'held'; held: { until: number | null } | null }
+  | { event: 'account'; account: Account }
+  | { event: 'login'; ok: boolean; error: string | null }
+  | { event: 'ended'; error: string }
+
+/** What the agent's tools ask of the notes. */
+export type Question =
+  | { texts: string[] }
+  | { read: { note: string } }
+  | { list: { folder?: string | null } }
+  | { search: { query: string; folder?: string | null } }
+  | { call: string; write: { to?: unknown; text?: unknown } }
+  | { call: string; edit: { note?: unknown; old?: unknown; new?: unknown } }
+  | { call: string; move: { from?: unknown; to?: unknown } }
+  | { tabs: true }
+  | { open: { note: string; where?: unknown; at_line?: unknown } }
+  | { close: { note: string } }

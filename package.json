@@ -1,0 +1,29 @@
+{
+  "name": "writing-experiment-project",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "build": "npm run build:plugin && npm run build:agent",
+    "build:plugin": "node scripts/build.mjs",
+    "build:agent": "cargo build --release --manifest-path agent/Cargo.toml",
+    "install-plugin": "node scripts/install.mjs",
+    "check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:agent": "cargo test --manifest-path agent/Cargo.toml"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/merge": "^6.13.0",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.13",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "obsidian": "^1.16.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

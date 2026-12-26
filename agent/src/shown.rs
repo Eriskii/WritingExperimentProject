@@ -1,0 +1,166 @@
+//! The conversation as the plugin shows it: what the writer asked, what the agent said, and what
+//! it did, in a few words each. Every entry has its `size`, about how many tokens of the context
+//! it takes, and a change to a note has the text before and after.
+
+use crate::message::written;
+use erisharness::agent::{Entry, Item};
+use erisharness::tools::Content;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// Reads the transcript in order, remembering which note each mark is in.
+#[derive(Default)]
+pub struct Shown {
+    marks: HashMap<String, String>,
+    last: u64,
+}
+
+impl Shown {
+    /// The number after the last mark's.
+    pub fn next_mark(&self) -> u64 {
+        self.last + 1
+    }
+
+    /// An item as the plugin shows it, if it does. A failed call comes as a `result` naming it.
+    pub fn entry(&mut self, entry: &Entry) -> Option<Value> {
+        let mut shown = match &entry.item {
+            Item::Input { text, .. } => {
+                let message = written(text)?;
+                let mut shown = json!({"kind": message.kind, "text": message.text});
+                if let Some((note, line, mark)) = message.place {
+                    let number = mark.trim_start_matches('@').parse().unwrap_or(0);
+                    self.last = self.last.max(number);
+                    self.marks.insert(mark, note.clone());
+                    shown["note"] = json!(note);
+                    shown["line"] = json!(line);
+                }
+                shown
+            }
+            Item::Assistant { text } if !text.trim().is_empty() => json!({"kind": "says", "text": text}),
+            // Not every model says what it thought, but it takes room all the same.
+            Item::Reasoning { summary, .. } => json!({"kind": "thinks", "text": summary.join("\n\n").trim()}),
+            Item::ToolCall { call_id, name, arguments } => {
+                let mut shown = self.call(name, &serde_json::from_str(arguments).unwrap_or_default())?;
+                shown["call"] = json!(call_id);
+                shown
+            }
+            Item::ToolResult { call_id, output } => {
+                json!({"kind": "result", "call": call_id, "failed": output.is_error})
+            }
+            Item::Compaction { .. } => json!({"kind": "sums", "text": "Summed up the conversation so far"}),
+            _ => return None,
+        };
+        shown["seq"] = json!(entry.seq);
+        shown["size"] = json!(size(&entry.item));
+        Some(shown)
+    }
+
+    fn call(&self, name: &str, args: &Value) -> Option<Value> {
+        let text = |key: &str| args[key].as_str().unwrap_or_default();
+        let does = |text: String, note: Option<&str>| json!({"kind": "does", "text": text, "note": note});
+        Some(match name {
+            "read" => does(format!("Read {}", title(text("note"))), Some(text("note"))),
+            "list" => match text("folder") {
+                "" => does("Looked through the vault".into(), None),
+                folder => does(format!("Looked in {folder}"), None),
+            },
+            "search" => does(format!("Searched for “{}”", text("query")), None),
+            "write" => {
+                let to = text("to");
+                let note = self.marks.get(to).map_or(to, String::as_str);
+                let words = text("text").split_whitespace().count();
+                let mut shown = does(
+                    format!("Wrote {words} word{} in {}", if words == 1 { "" } else { "s" }, title(note)),
+                    Some(note),
+                );
+                shown["change"] = json!({"old": "", "new": text("text")});
+                shown
+            }
+            "edit" => {
+                let mut shown = does(format!("Edited {}", title(text("note"))), Some(text("note")));
+                shown["change"] = json!({"old": text("old"), "new": text("new")});
+                shown
+            }
+            "move" => {
+                let to = text("to");
+                let note = Some(to).filter(|to| to.ends_with(".md") || to.ends_with(".txt"));
+                does(format!("Moved {} to {}", title(text("from")), title(to)), note)
+            }
+            "tabs" => does("Looked at the open tabs".into(), None),
+            "open" => {
+                let beside = if text("where") == "beside" { " alongside" } else { "" };
+                does(format!("Opened {}{beside}", title(text("note"))), Some(text("note")))
+            }
+            "close" => does(format!("Closed {}", title(text("note"))), Some(text("note"))),
+            "ask" => json!({"kind": "asks", "text": text("question")}),
+            _ => return None,
+        })
+    }
+}
+
+/// About how many tokens some text is.
+pub fn tokens(text: &str) -> usize {
+    text.len().div_ceil(4)
+}
+
+/// About how many tokens of the context an item takes.
+fn size(item: &Item) -> usize {
+    match item {
+        Item::Input { text, .. } | Item::Assistant { text } | Item::Compaction { summary: text } => tokens(text),
+        // What it thought is sent back sealed, in base64, which is a third longer.
+        Item::Reasoning { summary, encrypted } => {
+            let sealed = encrypted.as_ref().map_or(0, |sealed| sealed.len() * 3 / 16);
+            summary.iter().map(|text| tokens(text)).sum::<usize>().max(sealed)
+        }
+        Item::ToolCall { arguments, .. } => tokens(arguments),
+        Item::ToolResult { output, .. } => (output.content.iter())
+            .map(|content| if let Content::Text(text) = content { tokens(text) } else { 0 })
+            .sum(),
+    }
+}
+
+/// A note's path without its extension, as Obsidian names notes.
+fn title(note: &str) -> &str {
+    note.strip_suffix(".md").unwrap_or(note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::{Kind, Message, Place};
+
+    #[test]
+    fn it_says_what_was_done_and_where() {
+        let mut shown = Shown::default();
+        let mut show = |item| shown.entry(&Entry { seq: 1, at: 0, event: None, item });
+        let place =
+            Place { note: "Ch/3.md".into(), line: 9, mark: "@12".into(), before: String::new(), after: String::new() };
+        let text = Message {
+            kind: Kind::Command,
+            text: "go on",
+            place: Some(&place),
+            read: true,
+            changes: &[],
+            stopped: false,
+        }
+        .compose();
+        assert_eq!(
+            show(Item::Input { from: "user".into(), text, images: vec![] }),
+            Some(json!({"kind": "command", "text": "go on", "note": "Ch/3.md", "line": 9, "seq": 1, "size": 23}))
+        );
+        let mut call = |name: &str, args: Value| {
+            let shown = show(Item::ToolCall { call_id: "c".into(), name: name.into(), arguments: args.to_string() });
+            shown.unwrap()["text"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(call("write", json!({"to": "@12", "text": "She left at once."})), "Wrote 4 words in Ch/3");
+        assert_eq!(call("write", json!({"to": "Cast.md", "text": "Anna"})), "Wrote 1 word in Cast");
+        assert_eq!(call("edit", json!({"note": "Ch/3.md", "old": "a", "new": "b"})), "Edited Ch/3");
+        assert_eq!(call("read", json!({"note": "Cast.md"})), "Read Cast");
+        assert_eq!(call("search", json!({"query": "letter"})), "Searched for “letter”");
+        assert_eq!(call("ask", json!({"question": "Who wrote it?"})), "Who wrote it?");
+        let edit = json!({"note": "Cast.md", "old": "kind", "new": "cold"});
+        let edit = Item::ToolCall { call_id: "c".into(), name: "edit".into(), arguments: edit.to_string() };
+        assert_eq!(show(edit).unwrap()["change"], json!({"old": "kind", "new": "cold"}));
+        assert_eq!(shown.next_mark(), 13);
+    }
+}

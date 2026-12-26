@@ -1,0 +1,342 @@
+/**
+ * The line down the right of a note: the agent's context window, filling from the top. Its
+ * stretches are what the agent read, thought and was told, as long as the room they take, with a
+ * dot for each change it made to a note. It is also the edge of the message area, which slides out
+ * from behind it.
+ */
+import { Component, MarkdownView, setIcon, setTooltip, type App } from 'obsidian'
+import type { Conversation, Edit, Stretch } from './conversation'
+import { showDiff } from './diff'
+import { Messages } from './messages'
+
+/** How wide the line's own strip is; styles.css has the same. */
+const STRIP = 28
+const NARROWEST = 240
+/** Let go of narrower than this, the message area closes. */
+const CLOSES = 160
+/** How far apart dots are at least when there is room, and how far from the ends. */
+const GAP = 8
+const EDGE = 4
+/** How tall a dot's button is when there is room. */
+const REACH = 16
+
+/** What the line and the messages can have done. */
+export interface Actions {
+  conversation: Conversation
+  send(text: string): Promise<boolean>
+  stop(): void
+  revert(message: number): Promise<void>
+  /** How many of a message's changes can be taken back. */
+  changes(message: number): number
+  /** The note an edit is in now. */
+  noteOf(edit: Edit): string | null
+  /** Shows a change where it is now, or a place in a note. */
+  show(note: string | null, call?: string, line?: number): Promise<void>
+  /** The message area as it was left. */
+  layout: { open: boolean; width: number }
+  keepLayout(): void
+}
+
+/**
+ * Where dots go down a line of some height: where they belong, unless that is too close together.
+ * Then they are moved apart around it, no further than they have to be, and when there are too
+ * many for that they share the line evenly.
+ */
+export function spread(places: number[], height: number): { tops: number[]; gap: number } {
+  const gap = Math.min(GAP, Math.max(0, height - 2 * EDGE) / Math.max(1, places.length - 1))
+  // With each dot moved up by the gaps before it, dots that are too close are out of order, and
+  // such a run goes to its middle.
+  const runs: { sum: number; dots: number }[] = []
+  const middle = ({ sum, dots }: { sum: number; dots: number }) => sum / dots
+  for (const [index, place] of places.entries()) {
+    let run = { sum: place * height - index * gap, dots: 1 }
+    while (runs.length && middle(runs.at(-1)!) > middle(run)) {
+      const { sum, dots } = runs.pop()!
+      run = { sum: run.sum + sum, dots: run.dots + dots }
+    }
+    runs.push(run)
+  }
+  const last = height - EDGE - (places.length - 1) * gap
+  const starts = runs.flatMap((run) => Array<number>(run.dots).fill(Math.max(EDGE, Math.min(last, middle(run)))))
+  return { tops: starts.map((start, index) => start + index * gap), gap }
+}
+
+const count = (number: number) => (number < 1000 ? String(number) : `${Math.round(number / 1000)}k`)
+
+export class Rail extends Component {
+  private readonly el = createDiv({ cls: 'wep-rail' })
+  private readonly strip = this.el.createDiv({ cls: 'wep-strip' })
+  private readonly track = this.strip.createDiv({ cls: 'wep-track' })
+  private readonly stretches = this.track.createDiv()
+  private readonly end = this.track.createDiv({ cls: 'wep-end' })
+  private readonly dots = this.track.createDiv()
+  private readonly handle = this.strip.createEl('button', { cls: 'wep-handle clickable-icon' })
+  private readonly area = this.el.createDiv({ cls: 'wep-area' })
+  readonly messages: Messages
+  private host: HTMLElement | null = null
+  private view: MarkdownView | null = null
+  /** The edit whose diff is shown, and what shows it. */
+  private shown: { call: string; el: HTMLElement } | null = null
+  private news = false
+  /** The pane changed size: the line is redrawn, and the message area leaves the text enough room. */
+  private readonly resized = new ResizeObserver(() => {
+    if (!this.el.hasClass('is-dragging')) this.resize(this.space, false)
+    this.el.style.setProperty('--wep-covered', `${this.covered}px`)
+    this.draw()
+  })
+
+  constructor(
+    private readonly app: App,
+    private readonly actions: Actions,
+  ) {
+    super()
+    this.messages = this.addChild(new Messages(app, actions, this.area))
+  }
+
+  override onload(): void {
+    const { workspace } = this.app
+    this.registerEvent(workspace.on('active-leaf-change', () => this.attach()))
+    this.registerEvent(workspace.on('layout-change', () => this.attach()))
+    this.registerEvent(workspace.on('file-open', () => this.draw()))
+    this.resized.observe(this.track)
+    const bar = document.querySelector('.status-bar')
+    if (bar) this.resized.observe(bar)
+    this.register(() => this.resized.disconnect())
+    this.register(
+      this.actions.conversation.on((update) => {
+        const said = update.kind === 'entry' && (update.entry.kind === 'says' || update.entry.kind === 'asks')
+        if (said && !this.actions.layout.open) this.news = true
+        this.draw()
+      }),
+    )
+    this.drags()
+    this.registerDomEvent(document, 'pointerdown', (event) => {
+      if (this.shown && !this.shown.el.contains(event.target as Node) && !this.dots.contains(event.target as Node)) this.hideDiff()
+    })
+    this.registerDomEvent(document, 'keydown', (event) => event.key === 'Escape' && this.hideDiff())
+    this.attach()
+  }
+
+  override onunload(): void {
+    this.leave()
+    this.el.remove()
+  }
+
+  // Where it is
+
+  /** Goes to the note the writer was last in. */
+  attach(): void {
+    const recent = this.app.workspace.getMostRecentLeaf()?.view
+    if (recent instanceof MarkdownView && recent.contentEl !== this.host) {
+      this.leave()
+      this.view = recent
+      this.host = recent.contentEl
+      this.host.addClass('wep-host')
+      this.host.append(this.el)
+      this.resized.observe(this.host)
+      // It is simply there: only opening and closing slide.
+      this.resize(this.space, true)
+      void this.host.offsetWidth
+      this.resize(this.space, false)
+    }
+    this.draw()
+  }
+
+  private leave(): void {
+    this.hideDiff()
+    if (this.host) {
+      this.resized.unobserve(this.host)
+      this.host.removeClass('wep-host')
+      this.host.style.removeProperty('--wep-space')
+    }
+    this.host = this.view = null
+  }
+
+  /** How much of the pane's end Obsidian's status bar lies over, in its corner. */
+  private get covered(): number {
+    const bar = document.querySelector('.status-bar')?.getBoundingClientRect()
+    const pane = this.host?.getBoundingClientRect()
+    if (!bar?.height || !pane || bar.left >= pane.right || bar.right <= pane.left) return 0
+    return Math.max(0, pane.bottom - bar.top)
+  }
+
+  /** Whether there is a note for it to be in. */
+  get attached(): boolean {
+    return Boolean(this.host?.isConnected)
+  }
+
+  // The message area
+
+  private get space(): number {
+    const { open, width } = this.actions.layout
+    return open ? this.fit(width) : 0
+  }
+
+  private fit(width: number): number {
+    const most = Math.max(NARROWEST, (this.host?.clientWidth || Infinity) * 0.7 - STRIP)
+    return Math.round(Math.min(most, Math.max(NARROWEST, width)))
+  }
+
+  /** Gives the message area some width; the note's text makes room for it. */
+  private resize(width: number, dragging: boolean): void {
+    this.el.toggleClass('is-dragging', dragging)
+    this.host?.toggleClass('is-dragging', dragging)
+    this.host?.style.setProperty('--wep-space', `${STRIP + width}px`)
+    // Its contents keep their width while it slides, so they are uncovered, not squeezed.
+    if (width) this.area.style.setProperty('--wep-width', `${Math.max(width, NARROWEST)}px`)
+  }
+
+  open(open: boolean, focus = false): void {
+    const { layout } = this.actions
+    const changed = layout.open !== open
+    layout.open = open
+    if (open) this.news = false
+    this.hideDiff()
+    this.resize(this.space, false)
+    this.area.inert = !open
+    if (changed) this.actions.keepLayout()
+    if (open) this.messages.arrive(focus)
+    this.draw()
+  }
+
+  toggle(): void {
+    this.open(!this.actions.layout.open, true)
+  }
+
+  /** The strip and its handle drag the message area open, wider, narrower and shut. */
+  private drags(): void {
+    let from: { x: number; width: number } | null = null
+    let dragged = false
+    this.registerDomEvent(this.strip, 'pointerdown', (event) => {
+      if (event.button || this.dots.contains(event.target as Node)) return
+      from = { x: event.clientX, width: this.space }
+      dragged = false
+      this.strip.setPointerCapture(event.pointerId)
+    })
+    this.registerDomEvent(this.strip, 'pointermove', (event) => {
+      if (!from) return
+      const moved = from.x - event.clientX
+      if (!dragged && Math.abs(moved) < 4) return
+      dragged = true
+      this.hideDiff()
+      const width = from.width + moved
+      this.resize(width < NARROWEST ? Math.max(0, width) : this.fit(width), true)
+    })
+    const drop = (event: PointerEvent) => {
+      const start = from
+      from = null
+      if (!start) return
+      if (dragged) {
+        const width = start.width + start.x - event.clientX
+        if (width >= CLOSES) this.actions.layout.width = this.fit(width)
+        this.open(width >= CLOSES)
+        this.actions.keepLayout()
+      } else if (this.handle.contains(document.elementFromPoint(event.clientX, event.clientY))) {
+        this.toggle()
+      }
+    }
+    this.registerDomEvent(this.strip, 'pointerup', drop)
+    this.registerDomEvent(this.strip, 'pointercancel', drop)
+    // The pointer is dealt with above; this is the keyboard's click, which has no pointer.
+    this.registerDomEvent(this.handle, 'click', (event) => {
+      if (!event.detail) this.toggle()
+    })
+    this.registerDomEvent(this.handle, 'keydown', (event) => {
+      const step = { ArrowLeft: 40, ArrowRight: -40 }[event.key]
+      if (!step || !this.actions.layout.open) return
+      event.preventDefault()
+      this.actions.layout.width = this.fit(this.actions.layout.width + step)
+      this.open(true)
+      this.actions.keepLayout()
+    })
+  }
+
+  // The line
+
+  private draw(): void {
+    if (!this.attached) return
+    const { conversation, layout } = this.actions
+    const { whole, end, stretches, edits } = conversation.line
+    const height = this.track.clientHeight
+    const { tops, gap } = spread(
+      edits.map(({ at }) => at),
+      height,
+    )
+    this.track.toggleClass('is-part', !whole)
+    this.drawStretches(stretches, height)
+    this.end.style.top = `${end * height}px`
+    this.track.style.setProperty('--wep-dot', `${Math.max(3, gap - 1)}px`)
+    const here = this.view?.file?.path
+    const dots = new Map([...this.dots.children].map((dot) => [(dot as HTMLElement).dataset.call, dot as HTMLElement]))
+    for (const [index, { edit }] of edits.entries()) {
+      const dot = dots.get(edit.call) ?? this.dot(edit)
+      dots.delete(edit.call)
+      dot.style.top = `${tops[index]}px`
+      const apart = Math.min(tops[index] - (tops[index - 1] ?? -Infinity), (tops[index + 1] ?? Infinity) - tops[index])
+      dot.style.setProperty('--wep-reach', `${Math.min(REACH, apart)}px`)
+      dot.toggleClass('is-here', this.actions.noteOf(edit) === here)
+      dot.toggleClass('is-reverted', Boolean(edit.reverted))
+      dot.toggleClass('is-shown', this.shown?.call === edit.call)
+    }
+    for (const gone of dots.values()) gone.remove()
+
+    this.el.toggleClass('is-running', conversation.running)
+    this.el.toggleClass('is-asking', conversation.asked)
+    this.el.toggleClass('is-failed', Boolean(conversation.error))
+    this.el.toggleClass('has-news', this.news)
+    setIcon(this.handle, layout.open ? 'chevron-right' : 'chevron-left')
+    this.handle.setAttr('aria-expanded', String(layout.open))
+    setTooltip(this.handle, layout.open ? 'Close the messages' : 'Open the messages', { placement: 'left' })
+    const { context, tokens } = conversation
+    const full = context && tokens ? `${count(tokens)} of ${count(context.limit)} tokens, then it sums up the conversation` : 'Nothing in the context yet'
+    setTooltip(this.track, full, { placement: 'left' })
+  }
+
+  private drawStretches(stretches: Stretch[], height: number): void {
+    for (const [index, { kind, from, to, tokens, did }] of stretches.entries()) {
+      const el = (this.stretches.children[index] as HTMLElement | undefined) ?? this.stretches.createDiv()
+      el.className = `wep-stretch is-${kind}`
+      el.style.top = `${from * height}px`
+      el.style.height = `${(to - from) * height}px`
+      const more = did.length > 3 ? `, and ${did.length - 3} more` : ''
+      const what = { base: 'Instructions', talk: 'Messages', thinking: 'Thinking', reading: '', writing: '' }[kind] || did.slice(0, 3).join(', ') + more
+      setTooltip(el, `${what}: about ${count(Math.round(tokens))} tokens`, { placement: 'left' })
+    }
+    while (this.stretches.children.length > stretches.length) this.stretches.lastElementChild!.remove()
+  }
+
+  private dot(edit: Edit): HTMLElement {
+    const dot = this.dots.createEl('button', { cls: 'wep-dot' })
+    dot.dataset.call = edit.call
+    setTooltip(dot, edit.text, { placement: 'left' })
+    dot.addEventListener('click', () => (this.shown?.call === edit.call ? this.hideDiff() : this.showDiff(edit, dot)))
+    return dot
+  }
+
+  private showDiff(edit: Edit, dot: HTMLElement): void {
+    this.hideDiff()
+    const el = this.el.createDiv({ cls: 'wep-diff' })
+    const head = el.createDiv({ cls: 'wep-diff-head' })
+    head.createDiv({ cls: 'wep-diff-title', text: edit.reverted ? `${edit.text} (reverted)` : edit.text })
+    const show = head.createEl('button', { cls: 'wep-link', text: 'Show in note' })
+    show.addEventListener('click', () => {
+      this.hideDiff()
+      void this.actions.show(edit.note ?? null, edit.call)
+    })
+    const asked = this.actions.conversation.askedFor(edit)
+    if (asked) el.createDiv({ cls: 'wep-diff-for', text: asked })
+    showDiff(el.createDiv({ cls: 'wep-diff-text' }), edit.change)
+    // Level with its dot, as far as the pane allows.
+    const middle = dot.getBoundingClientRect().top - this.el.getBoundingClientRect().top
+    el.style.top = `${Math.max(8, Math.min(middle - 24, this.el.clientHeight - el.offsetHeight - 8))}px`
+    this.shown = { call: edit.call, el }
+    this.draw()
+  }
+
+  private hideDiff(): void {
+    if (!this.shown) return
+    this.shown.el.remove()
+    this.shown = null
+    this.draw()
+  }
+}

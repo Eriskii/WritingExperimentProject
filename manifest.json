@@ -1,0 +1,10 @@
+{
+  "id": "writing-experiment-project",
+  "name": "Writing Experiment Project",
+  "version": "0.1.0",
+  "minAppVersion": "1.8.7",
+  "description": "Write together with an agent: it reads and edits the vault's notes live, called with !!commands!! in the text or from the messages beside it.",
+  "author": "eriskii",
+  "authorUrl": "https://eriskii.net",
+  "isDesktopOnly": true
+}
