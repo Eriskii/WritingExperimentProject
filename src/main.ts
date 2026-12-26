@@ -6,17 +6,18 @@
 import { join } from 'node:path'
 import { isolateHistory } from '@codemirror/commands'
 import { EditorView } from '@codemirror/view'
-import { FileSystemAdapter, MarkdownView, Notice, Plugin, TFile } from 'obsidian'
+import { debounce, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile } from 'obsidian'
 import { answer } from './answers'
 import { commands, type Command } from './commands'
 import { Confirm } from './confirm'
 import { Conversation, type Edit } from './conversation'
 import { Desk } from './desk'
 import { Helper } from './helper'
-import { freshen, marks } from './marks'
-import { lineAt } from './positions'
+import { freshen, marks, queuedIn, showQueued } from './marks'
+import { lineAt, type Range } from './positions'
 import { PromptModal } from './prompt'
-import type { Context, Entry, HelperEvent, Place, Prompt } from './protocol'
+import type { Context, Entry, HelperEvent, Part, Place, Prompt } from './protocol'
+import { Queue, type Item, type Kept } from './queue'
 import { Rail, type Actions } from './rail'
 import { Settings } from './settings'
 import { Draft, type Summing } from './summary'
@@ -30,6 +31,10 @@ const AFTER = 400
 export default class WritingExperiment extends Plugin implements Actions {
   readonly conversation = new Conversation()
   layout = { open: false, width: 340 }
+  queue!: Queue
+  /** The queue as it is kept for the next run. */
+  private kept: Kept[] = []
+  private readonly saveSoon = debounce(() => this.save(), 500)
   private shelf!: VaultShelf
   private desk!: Desk
   private tabs!: WorkspaceTabs
@@ -48,9 +53,15 @@ export default class WritingExperiment extends Plugin implements Actions {
     const { adapter } = this.app.vault
     if (!(adapter instanceof FileSystemAdapter)) return
     const vault = adapter.getBasePath()
-    this.layout = { ...this.layout, ...(await this.loadData())?.layout }
+    const data = await this.loadData()
+    this.layout = { ...this.layout, ...data?.layout }
+    this.kept = data?.queue ?? []
     this.shelf = new VaultShelf(this.app)
     this.desk = new Desk(this.shelf)
+    this.queue = new Queue(this.desk, (kept) => {
+      this.kept = kept
+      this.saveSoon()
+    })
     this.tabs = new WorkspaceTabs(this.app, (note) => this.shelf.file(note))
     this.helper = new Helper({
       program: join(vault, this.manifest.dir ?? '', 'writing-experiment-agent'),
@@ -62,17 +73,27 @@ export default class WritingExperiment extends Plugin implements Actions {
     this.addSettingTab(this.tab)
     this.registerEditorExtension([
       marks,
-      commands((view, command) => void this.command(view, command)),
+      commands((view, command) => (command.later ? this.queue.command(view, command) : void this.command(view, command))),
       EditorView.updateListener.of((update) => {
         const note = update.docChanged && this.shelf.noteOf(update.view)
         // A note open twice is followed in one of its editors; Obsidian copies its changes to the other.
         if (note && this.shelf.editor(note) === update.view) this.desk.moved(note, update.changes)
+        if (update.docChanged || update.selectionSet || update.focusChanged || update.geometryChanged) this.rail?.offer(update.view)
       }),
+      EditorView.domEventObservers({ scroll: (_event, view) => this.rail?.offer(view) }),
+      this.queue.follows((view) => this.shelf.noteOf(view)),
     ])
     this.registerEvent(this.app.vault.on('rename', (file, from) => file instanceof TFile && this.desk.renamed(from, file.path)))
     this.addRibbonIcon('feather', 'Messages with the writing agent', () => this.messages(() => this.rail.toggle()))
     this.addCommand({ id: 'messages', name: 'Open or close the messages', callback: () => this.messages(() => this.rail.toggle()) })
     this.addCommand({ id: 'talk', name: 'Write a message to the agent', callback: () => this.messages(() => this.rail.open(true, true)) })
+    this.addCommand({ id: 'quote', name: 'Quote the selection to the agent', callback: () => this.quote() })
+    this.addCommand({ id: 'send-queue', name: 'Send everything queued', callback: () => void this.send('') })
+    this.registerEvent(
+      this.app.workspace.on('editor-menu', (menu, editor) => {
+        if (editor.somethingSelected()) menu.addItem((item) => item.setTitle('Quote to the agent').setIcon('quote').onClick(() => this.quote()))
+      }),
+    )
     this.addCommand({ id: 'prompt', name: 'Show the agent’s prompt', callback: () => void this.showPrompt() })
     this.addCommand({ id: 'compact', name: 'Compact the conversation', callback: () => this.messages(() => void this.compact()) })
     this.addCommand({ id: 'clear', name: 'Clear the conversation', callback: () => this.clear() })
@@ -83,10 +104,17 @@ export default class WritingExperiment extends Plugin implements Actions {
       this.rail = this.addChild(new Rail(this.app, this))
       this.rail.open(this.layout.open)
       this.recalled = this.recall()
+      const show = () => queueMicrotask(() => this.showQueue())
+      this.register(this.queue.on(show))
+      this.registerEvent(this.app.workspace.on('file-open', show))
+      this.registerEvent(this.app.workspace.on('layout-change', show))
+      void this.queue.load(this.kept)
     })
   }
 
   override onunload(): void {
+    this.saveSoon.cancel()
+    if (this.queue) this.save()
     this.helper?.close()
   }
 
@@ -140,17 +168,43 @@ export default class WritingExperiment extends Plugin implements Actions {
   // To the helper
 
   /** Marks a place and describes it. */
-  private place(view: EditorView, note: string, at: number, waiting: boolean): Place {
+  private place(text: string, note: string, at: number, waiting: boolean): Place {
     const mark = `@${this.nextMark++}`
     this.desk.mark(mark, note, at, waiting)
-    const { doc } = view.state
-    return {
-      note,
-      line: lineAt(doc.toString(), at),
-      mark,
-      before: doc.sliceString(Math.max(0, at - BEFORE), at),
-      after: doc.sliceString(at, Math.min(doc.length, at + AFTER)),
+    return { note, line: lineAt(text, at), mark, before: text.slice(Math.max(0, at - BEFORE), at), after: text.slice(at, at + AFTER) }
+  }
+
+  /** Sends everything queued, and after it what the writer has just asked. If that fails, all of it is queued as it was. */
+  private async submit(last: Part | null): Promise<boolean> {
+    const items = this.queue.take()
+    const parts: Part[] = []
+    try {
+      this.free()
+      for (const item of items) {
+        const part = await this.part(item)
+        if (part) parts.push(part)
+      }
+      if (last) parts.push(last)
+      await this.helper.call('send', { parts })
+      this.queue.settle(items, true)
+      return true
+    } catch (error) {
+      for (const part of parts) if (part !== last && 'place' in part && part.place) this.desk.unmark(part.place.mark)
+      this.queue.settle(items, false)
+      this.fail(error)
+      return false
     }
+  }
+
+  /** Something queued, as it is sent. A command that was emptied asks for nothing. */
+  private async part({ note, from, to, text, quote }: Item): Promise<Part | null> {
+    const now = await this.desk.raw(note)
+    if (quote === undefined) {
+      if (!text.trim()) return null
+      return { kind: 'command', text, place: now === null ? null : this.place(now, note, Math.min(from, now.length), true) }
+    }
+    const passage = now?.slice(from, to).trim()
+    return passage ? { kind: 'quote', text, passage, note, line: lineAt(now!, from) } : { kind: 'quote', text, passage: quote, note, line: null }
   }
 
   private async command(view: EditorView, { from, to, text }: Command): Promise<void> {
@@ -162,33 +216,69 @@ export default class WritingExperiment extends Plugin implements Actions {
     if (!note || from < 0) return
     // A step of its own to undo, so that undoing past the agent's words brings the command back.
     view.dispatch({ changes: { from, to: from + written.length }, annotations: isolateHistory.of('full') })
-    const place = this.place(view, note, from, true)
-    try {
-      this.free()
-      await this.helper.call('send', { kind: 'command', text, place })
-    } catch (error) {
-      // Nothing was asked of the agent, so the command goes back to where it was.
-      const mark = this.desk.markAt(place.mark)
-      if (mark && this.shelf.editor(mark.note) === view) view.dispatch({ changes: { from: mark.at, insert: written } })
-      this.desk.unmark(place.mark)
-      this.fail(error)
-    }
+    const place = this.place(view.state.doc.toString(), note, from, true)
+    if (await this.submit({ kind: 'command', text, place })) return
+    // Nothing was asked of the agent, so the command goes back to where it was.
+    const mark = this.desk.markAt(place.mark)
+    if (mark && this.shelf.editor(mark.note) === view) view.dispatch({ changes: { from: mark.at, insert: written } })
+    this.desk.unmark(place.mark)
   }
 
   async send(text: string): Promise<boolean> {
     await this.recalled
+    if (!text) return await this.submit(null)
     // The note the writer was last in, wherever their cursor is in it.
     const last = this.app.workspace.getMostRecentLeaf()?.view
     const view = last instanceof MarkdownView && last.getMode() === 'source' ? editorOf(last) : null
     const note = view && this.shelf.noteOf(view)
-    const place = view && note ? this.place(view, note, view.state.selection.main.head, false) : null
-    try {
-      this.free()
-      await this.helper.call('send', { kind: 'message', text, place })
-      return true
-    } catch (error) {
-      this.fail(error)
-      return false
+    const place = view && note ? this.place(view.state.doc.toString(), note, view.state.selection.main.head, false) : null
+    return await this.submit({ kind: 'message', text, place })
+  }
+
+  // The queue
+
+  /** Queues what is selected in the note the writer is in, and asks what it is about. */
+  quote(): void {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView)
+    const editor = view?.getMode() === 'source' ? editorOf(view) : null
+    const note = editor && this.shelf.noteOf(editor)
+    if (!editor || !note) return void new Notice('Select something in a note first.')
+    const { from, to } = editor.state.selection.main
+    const text = editor.state.doc.toString()
+    const selected = text.slice(from, to)
+    if (!selected.trim()) return void new Notice('Select something in the note first.')
+    const start = from + selected.search(/\S/)
+    this.edit(this.queue.quote(note, { from: start, to: start + selected.trim().length }, text).id)
+  }
+
+  /** Opens the queue at one of the things in it. */
+  private edit(id: number): void {
+    this.rail.open(true)
+    this.rail.messages.queue?.focus(id)
+  }
+
+  async showQueued(item: Item): Promise<void> {
+    await this.reveal(item.note, () => item)
+  }
+
+  leaveQueued({ note }: Item): void {
+    this.shelf.editor(note)?.focus()
+  }
+
+  /** Marks what is queued in every open note. */
+  private showQueue(): void {
+    for (const { view } of this.app.workspace.getLeavesOfType('markdown')) {
+      if (!(view instanceof MarkdownView) || view.getMode() !== 'source') continue
+      const editor = editorOf(view)
+      const { length } = editor.state.doc
+      const here = this.queue.items
+        // A quote whose passage is gone has no place any more.
+        .filter(({ note, quote, from, to }) => note === view.file?.path && to <= length && (quote === undefined || from < to))
+        .map(({ id, from, to, text }) => ({ id, from, to, text }))
+      const same = (a: object[], b: object[]) => JSON.stringify(a) === JSON.stringify(b)
+      const order = (list: typeof here) => list.toSorted((a, b) => a.id - b.id)
+      if (same(order(here), order(queuedIn(editor.state)))) continue
+      editor.dispatch({ effects: showQueued.of(here.map((one) => ({ ...one, open: () => this.edit(one.id) }))) })
     }
   }
 
@@ -298,7 +388,11 @@ export default class WritingExperiment extends Plugin implements Actions {
   // For the line and the messages
 
   keepLayout(): void {
-    void this.saveData({ layout: this.layout })
+    this.save()
+  }
+
+  private save(): void {
+    void this.saveData({ layout: this.layout, queue: this.kept })
   }
 
   noteOf({ call, note }: Edit): string | null {
@@ -321,20 +415,28 @@ export default class WritingExperiment extends Plugin implements Actions {
 
   async show(note: string | null, call?: string, line?: number): Promise<void> {
     const change = call ? this.desk.where(call) : undefined
-    let file: TFile | null = null
+    let path = change?.note ?? note ?? ''
     try {
-      file = this.shelf.file(change?.note ?? this.shelf.resolve(note ?? ''))
+      path = this.shelf.resolve(path)
     } catch {
       // Not a note the vault has.
     }
+    await this.reveal(path, ({ state: { doc } }) => {
+      const from = line && doc.line(Math.min(line, doc.lines)).from
+      return change ?? (from === undefined ? null : { from, to: from })
+    }, line)
+  }
+
+  /** Opens a note and shows a place in it. */
+  private async reveal(note: string, place: (view: EditorView) => Range | null, line?: number): Promise<void> {
+    const file = this.shelf.file(note)
     if (!file) return void new Notice('That note is not there any more.')
     await this.tabs.open(file.path, 'here', line)
     const view = this.shelf.editor(file.path)
-    if (!view) return
-    const { doc } = view.state
-    const from = change ? Math.min(change.from, doc.length) : line ? doc.line(Math.min(line, doc.lines)).from : null
-    if (from === null) return
-    const to = change ? Math.min(change.to, doc.length) : from
+    const at = view && place(view)
+    if (!at) return
+    const { length } = view.state.doc
+    const [from, to] = [Math.min(at.from, length), Math.min(at.to, length)]
     view.dispatch({ effects: [EditorView.scrollIntoView(from, { y: 'center' }), freshen(view, from, to)] })
   }
 }

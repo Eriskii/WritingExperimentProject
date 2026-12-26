@@ -1,14 +1,17 @@
-/** Commands in the text: `!!like this!!` runs when its closing `!!` is typed. */
+/** Commands in the text: `!!like this!!` runs when its closing `!!` is typed, and `!~like this!!` waits for the next one that does. */
 import { syntaxTree } from '@codemirror/language'
 import type { EditorState, Extension } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 
 const FENCE = '!!'
+/** What a command to be sent later opens with. It closes like any other. */
+const LATER = '!~'
 
 export interface Command {
   from: number
   to: number
   text: string
+  later: boolean
 }
 
 /** Where a command could begin: at the start of a line, or after a space, an opening quote, a bracket or a dash. */
@@ -19,7 +22,8 @@ const opens = (line: string, at: number): boolean => at === 0 || /[\s("'“‘[{
  * one before a space, so shouting in dialogue starts nothing.
  */
 function opening(line: string, end: number): number | null {
-  for (let at = line.lastIndexOf(FENCE, end - FENCE.length); at >= 0; at = at ? line.lastIndexOf(FENCE, at - 1) : -1) {
+  const before = (at: number) => (at < 0 ? -1 : Math.max(line.lastIndexOf(FENCE, at), line.lastIndexOf(LATER, at)))
+  for (let at = before(end - FENCE.length); at >= 0; at = before(at - 1)) {
     if (opens(line, at) && /[^\s!]/.test(line[at + FENCE.length] ?? '')) return at
   }
   return null
@@ -33,7 +37,7 @@ export function commandAt(line: string, column: number): Command | null {
   if (from === null || from + FENCE.length >= close) return null
   const text = line.slice(from + FENCE.length, close)
   // "!!Stop !!" is someone about to say more.
-  return text.includes(FENCE) || /\s$/.test(text) ? null : { from, to: column, text }
+  return text.includes(FENCE) || /\s$/.test(text) ? null : { from, to: column, text, later: line.startsWith(LATER, from) }
 }
 
 function inCode(state: EditorState, at: number): boolean {
@@ -81,7 +85,7 @@ export function commands(run: (view: EditorView, command: Command) => void): Ext
       const command = { ...found, from: line.from + found.from, to: line.from + found.to }
       // The editor takes no changes in the middle of an update.
       queueMicrotask(() => {
-        if (view.state.sliceDoc(command.from, command.to) === `${FENCE}${command.text}${FENCE}`) run(view, command)
+        if (view.state.sliceDoc(command.from, command.to) === `${command.later ? LATER : FENCE}${command.text}${FENCE}`) run(view, command)
       })
     }),
   ]

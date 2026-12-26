@@ -11,7 +11,7 @@
 
 use crate::bridge::Bridge;
 use crate::fill::Fill;
-use crate::message::{Kind, Message, Place};
+use crate::message::{Message, Part};
 use crate::seen::{Seen, write_whole};
 use crate::shown::{Shown, held, tokens};
 use crate::stream::Arguments;
@@ -131,9 +131,10 @@ impl Writer {
         Ok(json!({"entries": entries, "running": running, "nextMark": shown.next_mark(), "context": context}))
     }
 
-    /// Gives the agent a message, with what changed in the notes it knows.
-    pub async fn send(&self, kind: Kind, text: &str, place: Option<Place>) -> Result<()> {
-        ensure!(!text.trim().is_empty(), "Write something first.");
+    /// Gives the agent everything the writer asks at once, with what changed in the notes it knows.
+    pub async fn send(&self, mut parts: Vec<Part>) -> Result<()> {
+        parts.retain(|part| !part.is_empty());
+        ensure!(!parts.is_empty(), "Write something first.");
         let _one = self.sending.lock().await;
         let agent = self.ready().await?;
         let mut seen = self.desk.seen.lock().await;
@@ -148,10 +149,8 @@ impl Writer {
         }
         let failed = self.harness.agent(&agent)?.state == AgentState::Failed;
         let message = Message {
-            kind,
-            text,
-            place: place.as_ref(),
-            read: place.as_ref().is_some_and(|place| seen.has(&place.note)),
+            parts: &parts,
+            read: &|note| seen.has(note),
             changes: &changes,
             stopped: self.stopped.swap(false, Ordering::Relaxed) || failed,
         };

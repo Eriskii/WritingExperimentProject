@@ -4,7 +4,7 @@
 //! nothing of it; the draft itself is in the plugin, where both of them change it.
 
 use crate::bridge::Bridge;
-use crate::message::{Kind, Message};
+use crate::message::{Message, Part};
 use crate::shown::{Shown, held};
 use crate::tools::{self, Desk};
 use anyhow::{Result, bail, ensure};
@@ -78,8 +78,8 @@ impl Summing {
             bail!("The agent has lost track of this summary. You can still compact with it, or cancel.");
         };
         let before = talk.items.len();
-        let message = Message { kind: Kind::Message, text, place: None, read: true, changes: &[], stopped: false };
-        let mut message = message.compose();
+        let parts = [Part::Message { text: text.to_owned(), place: None }];
+        let mut message = Message { parts: &parts, read: &|_| true, changes: &[], stopped: false }.compose();
         if before == 2 {
             message.push_str(ABOUT);
         }

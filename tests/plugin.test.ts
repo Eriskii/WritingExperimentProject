@@ -2,7 +2,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { undo } from '@codemirror/commands'
+import { redo, undo } from '@codemirror/commands'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import Plugin from '../src/main'
 import { dataFolder, PROGRAM, servers } from './data'
@@ -119,7 +119,7 @@ it('slides open and shut, by its handle, by dragging and by itself, and stays as
   drag(900, 900)
   expect([space(), handle.getAttribute('aria-expanded')]).toEqual(['368px', 'true'])
   drag(900, 840)
-  expect([space(), plugin.data]).toEqual(['428px', { layout: { open: true, width: 400 } }])
+  expect([space(), plugin.data]).toEqual(['428px', { layout: { open: true, width: 400 }, queue: [] }])
   // Pushed nearly shut, it shuts, and opens again as wide as it was.
   drag(500, 780)
   expect(space()).toBe('28px')
@@ -310,7 +310,7 @@ const settled = async (said: string) => {
 const inputs = () => model.requests.at(-1).input.map((item: any) => item.content?.[0]?.text ?? item.output ?? item.name)
 const summing = () => rail().querySelector<HTMLElement>('.wep-summary')
 const ask = (text: string) => {
-  const box = (summing() ?? rail()).querySelector('textarea')!
+  const box = (summing() ?? rail()).querySelector<HTMLTextAreaElement>('.wep-box textarea')!
   box.value = text
   box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
 }
@@ -474,4 +474,174 @@ it('clears the conversation once that is confirmed', async () => {
   ask('Hi')
   await settled('Hello again.')
   expect(inputs()).toHaveLength(1)
+}, 20000)
+
+const queue = () => rail().querySelector<HTMLElement>('.wep-queue')!
+const rows = () => [...queue().querySelectorAll<HTMLElement>('.wep-queued')]
+const row = (at: number) => ({
+  place: rows()[at].querySelector('.wep-queued-place')!.textContent,
+  text: rows()[at].querySelector('textarea')!.value,
+})
+const write = (at: number, text: string) => {
+  const box = rows()[at].querySelector('textarea')!
+  box.value = text
+  box.dispatchEvent(new Event('input'))
+}
+const saved = () => plugin.data?.queue?.length
+const select = (view: any, words: string) => {
+  const from = textOf(view).indexOf(words)
+  view.dispatch({ selection: { anchor: from, head: from + words.length } })
+}
+
+it('queues commands that open with !~, and sends them with the next one that runs', async () => {
+  const view = await open('Ch/3.md')
+  type(view, 13, 'It rained. !~what does she hear?!!')
+  await vi.waitFor(() => expect(rows()).toHaveLength(1))
+  expect(textOf(view)).toBe('She stopped. It rained. ')
+  expect(view.dom.querySelector('.wep-later')?.getAttribute('aria-label')).toBe('what does she hear?')
+  expect([model.requests.length, plugin.layout.open]).toEqual([0, false])
+  const sender = rail().querySelector<HTMLElement>('.wep-sender')!
+  expect([sender.textContent, sender.classList.contains('is-shown')]).toEqual(['1', true])
+
+  // One undo brings it back to the note and out of the queue, and redoing queues it again.
+  undo(view)
+  await vi.waitFor(() => expect(rows()).toHaveLength(0))
+  expect(textOf(view)).toBe('She stopped. It rained. !~what does she hear?!!')
+  redo(view)
+  await vi.waitFor(() => expect(rows()).toHaveLength(1))
+  expect(textOf(view)).toBe('She stopped. It rained. ')
+
+  // Its place moves with the text, and it can still be reworded.
+  type(view, 0, '!~a line before this!!')
+  await vi.waitFor(() => expect(rows()).toHaveLength(2))
+  view.dispatch({ changes: { from: 0, insert: 'Dusk. ' } })
+  await vi.waitFor(() => expect(view.dom.querySelectorAll('.wep-later')).toHaveLength(2))
+  write(0, 'what does she smell?')
+  expect([row(0), row(1)]).toEqual([{ place: 'in Ch/3', text: 'what does she smell?' }, { place: 'in Ch/3', text: 'a line before this' }])
+
+  model.scripts.push(call('write', { to: '@2', text: 'Wet wool. ' }), call('write', { to: '@3', text: 'It was late. ' }), says('All three.'))
+  type(view, 0, '!!start earlier!!')
+  await settled('All three.')
+  expect(model.requests).toHaveLength(3)
+  const sent = model.requests[0].input[0].content[0].text
+  expect(sent.match(/<command[^>]*>\n.*/g)).toEqual([
+    '<command note="Ch/3.md" line="1" mark="@2">\nwhat does she smell?',
+    '<command note="Ch/3.md" line="1" mark="@3">\na line before this',
+    '<command note="Ch/3.md" line="1" mark="@1">\nstart earlier',
+  ])
+  expect(sent).toContain('Dusk. She stopped. It rained. ⟦@2⟧\n</around>')
+  expect(textOf(view)).toBe('Dusk. It was late. She stopped. It rained. Wet wool. ')
+  expect([rows().length, queue().classList.contains('is-empty'), sender.classList.contains('is-shown'), view.dom.querySelector('.wep-later')]).toEqual([0, true, false, null])
+  expect([...rail().querySelectorAll('.wep-bubble')].map((bubble) => bubble.textContent)).toEqual(['what does she smell?', 'a line before this', 'start earlier'])
+  await vi.waitFor(() => expect(button('Revert 2 changes')).toBeTruthy())
+  await vi.waitFor(() => expect(saved()).toBe(0))
+}, 20000)
+
+it('quotes what is selected, with something said about it, and sends it all from the messages', async () => {
+  const view = await open('Cast.md')
+  const quoter = rail().querySelector<HTMLElement>('.wep-quoter')!
+  view.focus()
+  view.coordsAtPos = () => ({ top: 10, bottom: 20, left: 0, right: 0 })
+  rail().getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect
+  expect(quoter.style.display).toBe('none')
+  select(view, 'is kind')
+  await vi.waitFor(() => expect([quoter.style.display, quoter.style.top]).toEqual(['', '15px']))
+  quoter.click()
+  expect([plugin.layout.open, quoter.style.display]).toEqual([true, 'none'])
+  expect(document.activeElement).toBe(rows()[0].querySelector('textarea'))
+  await vi.waitFor(() => expect(view.dom.querySelector('.wep-quoted')?.textContent).toBe('is kind'))
+  write(0, 'colder')
+  rows()[0].querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  expect([view.hasFocus, model.requests.length]).toEqual([true, 0])
+
+  // The passage goes as it reads when it is sent, and one that is gone as it last read.
+  view.dispatch({ changes: { from: 8, insert: 'very ' } })
+  select(view, '.')
+  plugin.commands.get('quote')()
+  view.dispatch({ changes: { from: 17, to: 18 } })
+  await vi.waitFor(() => expect(rows()).toHaveLength(2))
+  expect([row(0).place, button('Send all 2')]).toEqual(['is very kind', expect.anything()])
+
+  // One that fails to go stays queued.
+  button('Send all 2').click()
+  await vi.waitFor(() => expect(plugin.conversation.error).toContain('no script'))
+  expect(plugin.conversation.entries).toHaveLength(1)
+  await vi.waitFor(() => plugin.helper.call('logout', { provider: 'openai' }))
+  view.dispatch({ selection: { anchor: 0, head: 4 } })
+  plugin.commands.get('quote')()
+  button('Send').click()
+  await vi.waitFor(() => expect(plugin.conversation.error).toContain('Sign in'))
+  expect([rows().length, row(0).place]).toEqual([1, 'Anna'])
+  rows()[0].querySelector<HTMLElement>('.wep-queued-drop')!.click()
+  expect(rows()).toHaveLength(0)
+
+  const [{ parts, kind }] = plugin.conversation.entries
+  expect([kind, parts]).toEqual(['message', [
+    { kind: 'quote', text: 'colder', quote: 'is very kind', note: 'Cast.md', line: 1 },
+    { kind: 'quote', text: '', quote: '.', note: 'Cast.md', line: null },
+  ]])
+  expect(rail().querySelector('.wep-bubble')?.innerHTML).toBe('<blockquote>is very kind</blockquote>colder')
+  expect(model.read()).toContain('<quote note="Cast.md" line="1">\nis very kind\n</quote>\n<remark>\ncolder\n</remark>\n\n<quote note="Cast.md">\n.\n</quote>\n')
+}, 20000)
+
+it('sends what is queued with a message, and by itself, and keeps it while a summary is open', async () => {
+  const view = await open('Ch/3.md')
+  type(view, 13, '!~go on!!')
+  await vi.waitFor(() => expect(rows()).toHaveLength(1))
+  plugin.rail.open(true)
+  model.scripts.push(says('Both.'))
+  ask('and keep it short')
+  await settled('Both.')
+  expect(inputs()[0]).toMatch(/^<command [^>]*mark="@2">\ngo on\n<\/command>[^]*\n\n<message [^>]*mark="@1">\nand keep it short\n/)
+
+  type(view, 0, '!~more!!')
+  await vi.waitFor(() => expect(rows()).toHaveLength(1))
+  model.scripts.push(says('A summary.'))
+  button('Compact').click()
+  await vi.waitFor(() => expect(plugin.draft?.writing).toBe(false))
+  await plugin.send('')
+  expect(summing()!.querySelector('.wep-error')?.textContent).toContain('Finish with the summary first')
+  expect([rows().length, view.dom.querySelector('.wep-dots')]).toEqual([1, null])
+  confirm().click()
+  await vi.waitFor(() => expect(summing()).toBeNull())
+  // An empty box sends the queue alone. A command that was emptied asks for nothing.
+  type(view, 0, '!~nothing!!')
+  await vi.waitFor(() => expect(rows()).toHaveLength(2))
+  write(1, ' ')
+  model.scripts.push(says('More.'))
+  ask('')
+  await settled('More.')
+  expect(inputs().at(-1)).toMatch(/^<command [^>]*>\nmore\n<\/command>/)
+  expect(inputs().at(-1).match(/<command/g)).toHaveLength(1)
+  expect(rows()).toHaveLength(0)
+}, 20000)
+
+it('keeps the queue for the next run, and finds its places again', async () => {
+  let view = await open('Ch/3.md')
+  type(view, 13, '!~go on!!')
+  await vi.waitFor(() => expect(rows()).toHaveLength(1))
+  await open('Cast.md')
+  view = (app.workspace.getMostRecentLeaf()!.view as MarkdownView).editor.cm
+  select(view, 'kind')
+  plugin.commands.get('quote')()
+  write(1, 'colder')
+  await vi.waitFor(() => expect(saved()).toBe(2))
+  plugin.unload()
+  const { data } = plugin
+  document.querySelector('.wep-rail')?.remove()
+  // Something else changed the notes meanwhile.
+  app.vault.texts.set('Ch/3.md', 'A new beginning. She stopped. ')
+  plugin = new Plugin(app as any, { dir: 'plugin' } as any)
+  plugin.data = data
+  plugin.load()
+  await vi.waitFor(() => expect(rows()).toHaveLength(2))
+  expect([row(0), row(1)]).toEqual([{ place: 'in Ch/3', text: 'go on' }, { place: 'kind', text: 'colder' }])
+  // Places are followed in notes that are not open too.
+  app.vault.rename('Ch/3.md', 'Ch/4.md')
+  model.scripts.push(says('Done.'))
+  await plugin.send('')
+  await settled('Done.')
+  expect(inputs()[0]).toContain('note="Ch/4.md" line="1"')
+  expect(inputs()[0]).toContain('A new beginning. She stopped. ⟦@1⟧')
+  expect(inputs()[0]).toContain('<quote note="Cast.md" line="1">\nkind\n</quote>\n<remark>\ncolder\n</remark>')
 }, 20000)

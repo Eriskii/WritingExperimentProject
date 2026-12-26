@@ -2,6 +2,8 @@
 import { Component, MarkdownRenderer, setIcon, setTooltip, type App } from 'obsidian'
 import type { Conversation, Shown, Update } from './conversation'
 import { dots } from './marks'
+import type { Asked } from './protocol'
+import { fit, QueueView, waiting, type Queuing } from './queue'
 
 /** A conversation, and what the writer can do in it. */
 export interface Talk {
@@ -22,6 +24,10 @@ export class Messages extends Component {
   private readonly status: HTMLElement
   private readonly input: HTMLTextAreaElement
   private readonly submit: HTMLButtonElement
+  /** The end of the log is in view, and stays there. */
+  private following = true
+  /** What is waiting to go with the next message. */
+  readonly queue: QueueView | null = null
 
   constructor(
     private readonly app: App,
@@ -31,11 +37,13 @@ export class Messages extends Component {
     private readonly hint: string,
     /** What the log says while it is empty. */
     private readonly empty?: (log: HTMLElement) => void,
+    private readonly queuing?: Queuing,
   ) {
     super()
     this.log = el.createDiv({ cls: 'wep-log' })
     this.saying = this.log.createDiv({ cls: 'wep-says' })
     const foot = el.createDiv({ cls: 'wep-foot' })
+    if (queuing) this.queue = this.addChild(new QueueView(foot.createDiv({ cls: 'wep-queue' }), queuing, () => void this.send()))
     this.status = foot.createDiv({ cls: 'wep-status', attr: { role: 'status' } })
     const box = foot.createDiv({ cls: 'wep-box' })
     this.input = box.createEl('textarea', { attr: { rows: 1, 'aria-label': 'Message to the agent' } })
@@ -45,8 +53,13 @@ export class Messages extends Component {
   }
 
   override onload(): void {
+    this.registerDomEvent(this.log, 'scroll', () => (this.following = this.atEnd))
+    // What is below it takes room from it.
+    const resized = new ResizeObserver(() => this.following && this.toEnd())
+    resized.observe(this.log)
+    this.register(() => resized.disconnect())
     this.registerDomEvent(this.submit, 'click', () => void this.send())
-    this.registerDomEvent(this.input, 'input', () => this.fitInput())
+    this.registerDomEvent(this.input, 'input', () => fit(this.input))
     this.registerDomEvent(this.input, 'keydown', (event) => {
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
       event.preventDefault()
@@ -56,31 +69,35 @@ export class Messages extends Component {
     this.update({ kind: 'reset' })
   }
 
+  private get atEnd(): boolean {
+    return this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 40
+  }
+
+  private toEnd(): void {
+    this.log.scrollTop = this.log.scrollHeight
+    this.following = true
+  }
+
   /** It has just been opened. */
   arrive(focus: boolean): void {
     if (focus) this.input.focus({ preventScroll: true })
-    this.log.scrollTop = this.log.scrollHeight
-  }
-
-  private fitInput(): void {
-    this.input.style.height = 'auto'
-    this.input.style.height = `${this.input.scrollHeight + 2}px`
+    this.toEnd()
   }
 
   private async send(): Promise<void> {
     const text = this.input.value.trim()
-    if (!text) return
+    if (!text && !(this.queuing && waiting(this.queuing.queue))) return
     this.input.value = ''
-    this.fitInput()
+    fit(this.input)
     if (await this.talk.send(text)) return
     this.input.value ||= text
-    this.fitInput()
+    fit(this.input)
   }
 
   private update(update: Update): void {
     const { conversation } = this.talk
     // Stays at the end, unless the writer has scrolled up to read.
-    const following = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 40
+    const following = this.atEnd
     if (update.kind === 'reset') {
       this.log.replaceChildren(this.saying)
       for (const entry of conversation.entries) this.add(entry)
@@ -98,7 +115,7 @@ export class Messages extends Component {
     this.input.placeholder = conversation.asked ? 'Your answer' : this.hint
     this.showStatus()
     this.showReverts()
-    if (following || update.kind === 'reset') this.log.scrollTop = this.log.scrollHeight
+    if (following || update.kind === 'reset') this.toEnd()
   }
 
   private add(entry: Shown): void {
@@ -114,9 +131,12 @@ export class Messages extends Component {
       case 'command':
       case 'message': {
         line.dataset.message = String(entry.seq)
-        line.createDiv({ cls: 'wep-bubble', text: entry.text })
-        const { note, line: at } = entry
-        if (note && entry.kind === 'command') link(`in ${note.replace(/\.md$/, '')}`, () => this.talk.show(note, undefined, at))
+        for (const { kind, text, note, line: at, quote } of entry.parts ?? [entry as Asked]) {
+          const bubble = line.createDiv({ cls: `wep-bubble is-${kind}` })
+          if (quote) bubble.createEl('blockquote', { text: quote })
+          bubble.append(text)
+          if (note && kind !== 'message') link(`in ${note.replace(/\.md$/, '')}`, () => this.talk.show(note, undefined, at ?? undefined))
+        }
         break
       }
       case 'says':

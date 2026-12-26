@@ -60,7 +60,7 @@ const command = async (note: string, at: number, text: string) => {
   const doc = vault.files.get(note)!
   vault.desk.mark(name, note, at, true)
   const place = { note, line: doc.slice(0, at).split('\n').length, mark: name, before: doc.slice(0, at), after: doc.slice(at) }
-  await helper.call('send', { kind: 'command', text, place })
+  await helper.call('send', { parts: [{ kind: 'command', text, place }] })
 }
 const settled = (said: string) =>
   vi.waitFor(() => {
@@ -168,7 +168,7 @@ it('stops in the middle of a sentence, keeps it as one undo, and says so next ti
   const kept = textOf(view)
   expect(kept).toMatch(/^One\. Two, and then a good/)
   model.scripts.push(says('Right.'))
-  await helper.call('send', { kind: 'message', text: 'shorter next time', place: null })
+  await helper.call('send', { parts: [{ kind: 'message', text: 'shorter next time', place: null }] })
   await settled('Right.')
   expect(model.requests.at(-1).input.at(-1).content[0].text).toMatch(/^<message>\nshorter next time\n<\/message>\n\nYour last turn was cut off/)
   undo(view)
@@ -190,14 +190,14 @@ it('asks, waits for an answer, and remembers it all in a new run', async () => {
   expect([conversation.asked, running, nextMark]).toEqual([true, false, 2])
   model.scripts.push(says('Then I will.'))
   await helper.call('choose', { choice: { provider: 'codex', model: 'two', effort: 'low' } })
-  await helper.call('send', { kind: 'message', text: 'Her brother.', place: null })
+  await helper.call('send', { parts: [{ kind: 'message', text: 'Her brother.', place: null }] })
   await settled('Then I will.')
   expect(model.requests.at(-1)).toMatchObject({ model: 'two', reasoning: { effort: 'low' } })
   expect(model.read()).toMatch(/write the letter[^]*Asked\. End your turn now[^]*Her brother\./)
 
   await helper.call('clear')
   model.scripts.push(says('Hello.'))
-  await helper.call('send', { kind: 'message', text: 'Hi', place: null })
+  await helper.call('send', { parts: [{ kind: 'message', text: 'Hi', place: null }] })
   await settled('Hello.')
   expect(model.requests.at(-1).input).toHaveLength(1)
 })
@@ -205,11 +205,11 @@ it('asks, waits for an answer, and remembers it all in a new run', async () => {
 it('says what went wrong when the model cannot be reached, or no one is signed in', async () => {
   vault = new Vault({ 'a.md': '' })
   start()
-  await helper.call('send', { kind: 'message', text: 'Hi', place: null })
+  await helper.call('send', { parts: [{ kind: 'message', text: 'Hi', place: null }] })
   await vi.waitFor(() => expect(conversation.error).toContain('no script'))
   expect(conversation.running).toBe(false)
   await helper.call('logout', { provider: 'openai' })
-  await expect(helper.call('send', { kind: 'message', text: 'Hi', place: null })).rejects.toThrow('Sign in with ChatGPT or Claude first')
+  await expect(helper.call('send', { parts: [{ kind: 'message', text: 'Hi', place: null }] })).rejects.toThrow('Sign in with ChatGPT or Claude first')
 })
 
 it('compacts by itself once the context is nearly full, and goes on with what it was asked', async () => {
@@ -219,20 +219,20 @@ it('compacts by itself once the context is nearly full, and goes on with what it
   model.scripts.push(call('read', { note: 'a' }), says('It is short.'))
   // The model's window is 200k, and 80% of it is the limit.
   model.tokens = 159_000
-  await helper.call('send', { kind: 'message', text: 'Read it', place: null })
+  await helper.call('send', { parts: [{ kind: 'message', text: 'Read it', place: null }] })
   await settled('It is short.')
   expect(conversation.context?.limit).toBe(160_000)
   expect(conversation.entries.map(({ kind }) => kind)).toEqual(['message', 'does', 'says'])
 
   model.tokens = 161_000
   model.scripts.push(says('Go on then.'))
-  await helper.call('send', { kind: 'message', text: 'And now?', place: null })
+  await helper.call('send', { parts: [{ kind: 'message', text: 'And now?', place: null }] })
   await settled('Go on then.')
   model.scripts.push((say, body) => {
     model.tokens = 900
     return says('They read a.md together.')(say, body)
   }, says('Fresh again.'))
-  await helper.call('send', { kind: 'message', text: 'Once more', place: null })
+  await helper.call('send', { parts: [{ kind: 'message', text: 'Once more', place: null }] })
   await settled('Fresh again.')
   const [asked, after] = model.requests.slice(-2)
   expect(asked.input.at(-1).content[0].text).toContain('replaced by a summary')

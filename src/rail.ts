@@ -4,10 +4,12 @@
  * dot for each change it made to a note. It is also the edge of the message area, which slides out
  * from behind it.
  */
+import type { EditorView } from '@codemirror/view'
 import { Component, MarkdownView, setIcon, setTooltip, type App } from 'obsidian'
 import type { Edit, Stretch } from './conversation'
 import { showDiff } from './diff'
 import { Messages, type Talk } from './messages'
+import { waiting, type Queuing } from './queue'
 import { count, SummaryView, type Draft, type Summing } from './summary'
 
 /** How wide the line's own strip is; styles.css has the same. */
@@ -20,9 +22,13 @@ const GAP = 8
 const EDGE = 4
 /** How tall a dot's button is when there is room. */
 const REACH = 16
+/** A selection has to stand this long, in milliseconds, before the button that quotes it shows. */
+const SETTLED = 150
 
 /** What the line and the messages can have done. */
-export interface Actions extends Talk {
+export interface Actions extends Talk, Queuing {
+  /** Queues what is selected in the note, for the writer to say something about. */
+  quote(): void
   /** Shows the prompt the agent runs on. */
   showPrompt(): Promise<void>
   /** Has the agent sum the conversation up, for the writer to look over. */
@@ -77,6 +83,10 @@ export class Rail extends Component {
   private readonly end = this.track.createDiv({ cls: 'wep-end' })
   private readonly dots = this.track.createDiv()
   private readonly handle = this.strip.createEl('button', { cls: 'wep-handle clickable-icon' })
+  /** Sends what is queued while the messages, where the queue is, are shut. */
+  private readonly sender = this.strip.createEl('button', { cls: 'wep-sender mod-cta' })
+  private readonly quoter = this.el.createEl('button', { cls: 'wep-quoter clickable-icon' })
+  private offering: number | undefined
   private readonly area = this.el.createDiv({ cls: 'wep-area' })
   readonly messages: Messages
   private readonly compact: HTMLButtonElement
@@ -111,7 +121,10 @@ export class Rail extends Component {
     link('Prompt', 'Show everything the agent is told before the conversation', () => void actions.showPrompt())
     this.compact = link('Compact', 'Put a summary in place of the conversation, once you have looked it over', () => void actions.compact())
     this.clear = link('Clear', 'Start a new conversation', () => actions.clear())
-    this.messages = this.addChild(new Messages(app, el, actions, 'Message', welcome))
+    this.messages = this.addChild(new Messages(app, el, actions, 'Message', welcome, actions))
+    setIcon(this.quoter, 'quote')
+    setTooltip(this.quoter, 'Quote to the agent', { placement: 'left' })
+    this.quoter.hide()
   }
 
   override onload(): void {
@@ -130,6 +143,15 @@ export class Rail extends Component {
         this.draw()
       }),
     )
+    this.register(this.actions.queue.on(() => this.draw()))
+    this.registerDomEvent(this.sender, 'click', () => void this.actions.send(''))
+    // Pressing it takes neither the selection nor the focus from the note.
+    this.registerDomEvent(this.quoter, 'pointerdown', (event) => event.preventDefault())
+    this.registerDomEvent(this.quoter, 'mousedown', (event) => event.preventDefault())
+    this.registerDomEvent(this.quoter, 'click', () => {
+      this.quoter.hide()
+      this.actions.quote()
+    })
     this.drags()
     this.registerDomEvent(document, 'pointerdown', (event) => {
       if (this.shown && !this.shown.el.contains(event.target as Node) && !this.dots.contains(event.target as Node)) this.hideDiff()
@@ -141,6 +163,22 @@ export class Rail extends Component {
   override onunload(): void {
     this.leave()
     this.el.remove()
+  }
+
+  /** Offers to quote what is selected in a note, level with where the selection ends. */
+  offer(view: EditorView): void {
+    window.clearTimeout(this.offering)
+    const { from, to, head } = view.state.selection.main
+    const selected = view.hasFocus && this.host?.contains(view.dom) && view.state.sliceDoc(from, to).trim()
+    if (!selected) return this.quoter.hide()
+    this.offering = window.setTimeout(() => {
+      const at = view.dom.isConnected && this.host ? view.coordsAtPos(head) : null
+      const pane = this.el.getBoundingClientRect()
+      const middle = at && (at.top + at.bottom) / 2
+      if (middle === null || middle < pane.top || middle > pane.bottom - this.covered) return this.quoter.hide()
+      this.quoter.style.top = `${middle - pane.top}px`
+      this.quoter.show()
+    }, SETTLED)
   }
 
   // Where it is
@@ -165,6 +203,7 @@ export class Rail extends Component {
 
   private leave(): void {
     this.hideDiff()
+    this.quoter.hide()
     if (this.host) {
       this.resized.unobserve(this.host)
       this.host.removeClass('wep-host')
@@ -239,7 +278,7 @@ export class Rail extends Component {
     let from: { x: number; width: number } | null = null
     let dragged = false
     this.registerDomEvent(this.strip, 'pointerdown', (event) => {
-      if (event.button || this.dots.contains(event.target as Node)) return
+      if (event.button || [this.dots, this.sender].some((el) => el.contains(event.target as Node))) return
       from = { x: event.clientX, width: this.space }
       dragged = false
       this.strip.setPointerCapture(event.pointerId)
@@ -314,6 +353,11 @@ export class Rail extends Component {
     const last = conversation.entries.at(-1)
     this.compact.disabled = conversation.running || !last || last.kind === 'sums'
     this.clear.disabled = !last
+
+    const queued = waiting(this.actions.queue)
+    this.sender.setText(String(queued))
+    this.sender.toggleClass('is-shown', queued > 0 && !layout.open)
+    setTooltip(this.sender, queued === 1 ? 'Send what is queued' : `Send all ${queued} queued`, { placement: 'left' })
 
     this.el.toggleClass('is-running', conversation.running)
     this.el.toggleClass('is-asking', conversation.asked)

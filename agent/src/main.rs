@@ -15,7 +15,6 @@ mod writer;
 use anyhow::{Context, Result, anyhow, bail};
 use bridge::Bridge;
 use erisagentauth::{Accounts, App, Event, claude, openai};
-use message::Kind;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -105,7 +104,7 @@ async fn handle(writer: &Arc<Writer>, accounts: &Accounts, message: &Value) -> R
         "conversation" => writer.conversation(),
         "prompt" => writer.prompt().await,
         "send" => {
-            writer.send(field::<Kind>(message, "kind")?, text("text")?, field(message, "place")?).await?;
+            writer.send(field(message, "parts")?).await?;
             Ok(Value::Null)
         }
         "stop" => writer.stop().map(|()| Value::Null),

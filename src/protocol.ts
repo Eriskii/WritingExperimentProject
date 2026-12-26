@@ -9,6 +9,20 @@ export interface Place {
   after: string
 }
 
+/** One thing the writer asks; several can go together. A quote's text is what they say about it. */
+export type Part =
+  | { kind: 'command' | 'message'; text: string; place: Place | null }
+  | { kind: 'quote'; text: string; passage: string; note: string; line: number | null }
+
+/** The same, as the conversation has it. */
+export interface Asked {
+  kind: 'command' | 'message' | 'quote'
+  text: string
+  note?: string
+  line?: number | null
+  quote?: string
+}
+
 /** What a change put in place of what. */
 export interface Diff {
   old: string
@@ -17,7 +31,8 @@ export interface Diff {
 
 /** What was said and done, as `agent/src/shown.rs` has it. `size` is about how many tokens of the context it takes. */
 export type Entry = { seq: number; size: number } & (
-  | { kind: 'command' | 'message'; text: string; note?: string; line?: number }
+  /** With `parts` when there was more than one thing, or a quote. */
+  | { kind: 'command' | 'message'; text: string; note?: string; line?: number; parts?: Asked[] }
   | { kind: 'says' | 'thinks' | 'asks'; text: string; call?: string }
   | { kind: 'does'; text: string; note?: string | null; call?: string; change?: Diff }
   /** The summary that took the place of everything before it in the context. */

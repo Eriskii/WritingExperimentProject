@@ -2,7 +2,7 @@
 //! it did, in a few words each. Every entry has its `size`, about how many tokens of the context
 //! it takes, and a change to a note has the text before and after.
 
-use crate::message::written;
+use crate::message::{Written, written};
 use crate::summary::SUMMARY;
 use erisharness::agent::{Entry, Item};
 use erisharness::provider::Hold;
@@ -27,16 +27,19 @@ impl Shown {
     pub fn entry(&mut self, entry: &Entry) -> Option<Value> {
         let mut shown = match &entry.item {
             Item::Input { text, .. } => {
-                let message = written(text)?;
-                let mut shown = json!({"kind": message.kind, "text": message.text});
-                if let Some((note, line, mark)) = message.place {
-                    let number = mark.trim_start_matches('@').parse().unwrap_or(0);
-                    self.last = self.last.max(number);
-                    self.marks.insert(mark, note.clone());
-                    shown["note"] = json!(note);
-                    shown["line"] = json!(line);
+                let mut parts: Vec<Value> = written(text).into_iter().map(|part| self.part(part)).collect();
+                match &parts[..] {
+                    [] => return None,
+                    [one] if one["quote"].is_null() => parts.remove(0),
+                    _ => {
+                        let said = |part: &Value| match (part["text"].as_str(), part["quote"].as_str()) {
+                            (Some(""), Some(quote)) => format!("“{quote}”"),
+                            (text, _) => text.unwrap_or_default().to_owned(),
+                        };
+                        let text = parts.iter().map(said).collect::<Vec<_>>().join("\n");
+                        json!({"kind": "message", "text": text, "parts": parts})
+                    }
                 }
-                shown
             }
             Item::Assistant { text } if !text.trim().is_empty() => json!({"kind": "says", "text": text}),
             // Not every model says what it thought, but it takes room all the same.
@@ -55,6 +58,24 @@ impl Shown {
         shown["seq"] = json!(entry.seq);
         shown["size"] = json!(size(&entry.item));
         Some(shown)
+    }
+
+    /// One thing the writer asked, remembering where its mark is.
+    fn part(&mut self, part: Written) -> Value {
+        let mut shown = json!({"kind": part.kind, "text": part.text});
+        if let Some(note) = part.note {
+            if let Some(mark) = part.mark {
+                let number = mark.trim_start_matches('@').parse().unwrap_or(0);
+                self.last = self.last.max(number);
+                self.marks.insert(mark, note.clone());
+            }
+            shown["note"] = json!(note);
+            shown["line"] = json!(part.line);
+        }
+        if let Some(passage) = part.passage {
+            shown["quote"] = json!(passage);
+        }
+        shown
     }
 
     fn call(&self, name: &str, args: &Value) -> Option<Value> {
@@ -148,7 +169,7 @@ fn title(note: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{Kind, Message, Place};
+    use crate::message::{Message, Part, Place};
 
     #[test]
     fn it_says_what_was_done_and_where() {
@@ -156,19 +177,30 @@ mod tests {
         let mut show = |item| shown.entry(&Entry { seq: 1, at: 0, event: None, item });
         let place =
             Place { note: "Ch/3.md".into(), line: 9, mark: "@12".into(), before: String::new(), after: String::new() };
-        let text = Message {
-            kind: Kind::Command,
-            text: "go on",
-            place: Some(&place),
-            read: true,
-            changes: &[],
-            stopped: false,
-        }
-        .compose();
+        let compose = |parts: &[Part]| Message { parts, read: &|_| true, changes: &[], stopped: false }.compose();
+        let command = Part::Command { text: "go on".into(), place: Some(place) };
+        let quote = |text: &str| Part::Quote {
+            text: text.into(),
+            passage: "The kettle.".into(),
+            note: "Cast.md".into(),
+            line: Some(2),
+        };
+        let text = compose(std::slice::from_ref(&command));
         assert_eq!(
             show(Item::Input { from: "user".into(), text, images: vec![] }),
             Some(json!({"kind": "command", "text": "go on", "note": "Ch/3.md", "line": 9, "seq": 1, "size": 23}))
         );
+        let quoted =
+            |text: &str| json!({"kind": "quote", "text": text, "quote": "The kettle.", "note": "Cast.md", "line": 2});
+        let text = compose(&[quote("")]);
+        assert_eq!(
+            show(Item::Input { from: "user".into(), text, images: vec![] }),
+            Some(json!({"kind": "message", "text": "“The kettle.”", "parts": [quoted("")], "seq": 1, "size": 14}))
+        );
+        let text = compose(&[command, quote("colder")]);
+        let both = show(Item::Input { from: "user".into(), text, images: vec![] }).unwrap();
+        let first = json!({"kind": "command", "text": "go on", "note": "Ch/3.md", "line": 9});
+        assert_eq!((&both["text"], &both["parts"]), (&json!("go on\ncolder"), &json!([first, quoted("colder")])));
         let mut call = |name: &str, args: Value| {
             let shown = show(Item::ToolCall { call_id: "c".into(), name: name.into(), arguments: args.to_string() });
             shown.unwrap()["text"].as_str().unwrap().to_owned()

@@ -49,6 +49,27 @@
   }
 }
 
+/* What is queued: a passage that is quoted, and a dot where a command stood. */
+.wep-quoted {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-accent) 14%, transparent);
+}
+
+.cm-editor button.wep-later {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin: 0 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--text-accent);
+  box-shadow: none;
+  vertical-align: baseline;
+  cursor: var(--cursor-link);
+}
+
 /* Beside the text: the line, and the messages that slide out from behind it.
    --wep-space is their width together; the note's text makes room for them. --wep-covered is how
    much of the pane's end is under Obsidian's status bar. */
@@ -264,6 +285,45 @@
   box-sizing: content-box;
 }
 
+/* How much is queued, to send it while the messages are shut. */
+.wep-strip button.wep-sender {
+  position: absolute;
+  bottom: calc(var(--wep-covered, 0px) + 46px);
+  left: 2px;
+  display: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 50%;
+  corner-shape: round;
+  font-size: var(--font-ui-smaller);
+  cursor: var(--cursor-link);
+}
+
+.wep-strip button.wep-sender.is-shown {
+  display: flex;
+}
+
+.wep-strip:has(.wep-sender.is-shown) .wep-track {
+  bottom: calc(var(--wep-covered, 0px) + 82px);
+}
+
+/* Quotes what is selected, from the margin beside it. */
+.wep-rail button.wep-quoter {
+  position: absolute;
+  right: calc(100% + 1px);
+  width: 26px;
+  height: 26px;
+  padding: 5px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  color: var(--text-accent);
+  transform: translateY(-50%);
+  animation: wep-appear 120ms ease-out;
+}
+
 /* A dot's change */
 
 .wep-diff {
@@ -300,6 +360,7 @@
 
 .wep-diff-for {
   color: var(--text-muted);
+  white-space: pre-line;
 }
 
 .wep-diff-text {
@@ -351,7 +412,7 @@
   gap: var(--size-2-3);
   min-height: 0;
   overflow-y: auto;
-  padding: var(--size-4-4) var(--size-4-4) var(--size-4-4) var(--size-4-2);
+  padding: var(--size-4-2) var(--size-4-4) var(--size-4-4) var(--size-4-2);
   user-select: text;
 }
 
@@ -378,8 +439,24 @@
   overflow-wrap: anywhere;
 }
 
-.wep-command .wep-bubble {
+.wep-bubble.is-command {
   font-style: italic;
+}
+
+/* Several things that were sent together. */
+.wep-link + .wep-bubble {
+  margin-top: var(--size-4-2);
+}
+
+.wep-rail .wep-bubble blockquote {
+  margin: 0;
+  padding: 0 0 0 var(--size-4-2);
+  border-left: 2px solid var(--text-accent);
+  color: var(--text-muted);
+}
+
+.wep-bubble blockquote:not(:last-child) {
+  margin-bottom: var(--size-4-1);
 }
 
 .wep-says,
@@ -438,7 +515,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--size-4-3);
-  padding: var(--size-4-3) var(--size-4-4) 0 var(--size-4-2);
+  padding: var(--size-4-3) var(--size-4-4) var(--size-4-2) var(--size-4-2);
 }
 
 /* The summary, in place of the messages while the writer looks it over. */
@@ -454,6 +531,7 @@
 
 .wep-summary .wep-head {
   gap: var(--size-4-2);
+  padding-bottom: 0;
 }
 
 .wep-summary-about {
@@ -582,6 +660,91 @@
 
 .wep-foot {
   padding: 0 var(--size-4-4) calc(var(--wep-covered, 0px) + 9px) var(--size-4-2);
+}
+
+.wep-queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+  margin-bottom: var(--size-4-3);
+  padding: var(--size-4-2);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+}
+
+.wep-queue.is-empty {
+  display: none;
+}
+
+.wep-queue-list {
+  max-height: 34vh;
+  overflow-y: auto;
+}
+
+.wep-queued {
+  position: relative;
+  padding: var(--size-2-2) 28px var(--size-2-2) var(--size-4-2);
+}
+
+.wep-queued + .wep-queued {
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.wep-rail .wep-queued button.wep-queued-place {
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: var(--font-ui-smaller);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.wep-rail .wep-queued.is-quote button.wep-queued-place {
+  padding-left: var(--size-4-2);
+  border-left: 2px solid var(--text-accent);
+  border-radius: 0;
+}
+
+/* A command reads as it did in the note, above where that was. */
+.wep-queued.is-command {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+}
+
+.wep-queued textarea {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  padding: var(--size-2-1) 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  font-size: inherit;
+  line-height: var(--line-height-normal);
+  resize: none;
+}
+
+.wep-rail .wep-queued textarea:is(:hover, :focus, :active) {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+.wep-queued.is-command textarea {
+  font-style: italic;
+}
+
+.wep-queued-drop {
+  position: absolute;
+  top: var(--size-2-2);
+  right: 0;
+  width: 22px;
+  height: 22px;
+  padding: 3px;
+}
+
+.wep-queue-send {
+  align-self: flex-end;
 }
 
 .wep-status > * {

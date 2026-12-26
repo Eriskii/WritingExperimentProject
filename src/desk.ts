@@ -70,6 +70,8 @@ const FLUSH_MS = 40
 
 export class Desk {
   private marks = new Map<string, { note: string; at: number }>()
+  /** Places kept for the queue. */
+  private held = new Set<Range & { note: string }>()
   private live = new Map<string, Live>()
   /** Calls that have run; late pieces of them are ignored. */
   private ran = new Set<string>()
@@ -90,6 +92,7 @@ export class Desk {
     for (const mark of this.marks.values()) {
       if (mark.note === note) mark.at = changes.mapPos(Math.min(mark.at, changes.length), 1)
     }
+    for (const place of this.held) if (place.note === note) Object.assign(place, mapRange(place, changes))
     for (const { passage, revision } of this.live.values()) {
       if (revision && passage?.note === note) revision.at = changes.mapPos(revision.at, 1)
     }
@@ -98,13 +101,22 @@ export class Desk {
 
   /** A note was renamed or moved. */
   renamed(from: string, to: string): void {
-    for (const mark of this.marks.values()) if (mark.note === from) mark.note = to
+    for (const mark of [...this.marks.values(), ...this.held]) if (mark.note === from) mark.note = to
     for (const passage of this.all()) if (passage.note === from) passage.note = to
   }
 
   private *all(): Iterable<Passage> {
     for (const done of this.done) if ('inserted' in done) yield done
     for (const { passage } of this.live.values()) if (passage) yield passage
+  }
+
+  /** Keeps a place up to date from here on, until it is let go. */
+  hold(place: Range & { note: string }): void {
+    this.held.add(place)
+  }
+
+  release(place: Range & { note: string }): void {
+    this.held.delete(place)
   }
 
   mark(name: string, note: string, at: number, waiting: boolean): void {
@@ -130,7 +142,7 @@ export class Desk {
   // Texts
 
   /** A note as it stands, open or not. */
-  private async raw(note: string): Promise<string | null> {
+  async raw(note: string): Promise<string | null> {
     return this.shelf.editor(note)?.state.doc.toString() ?? (await this.shelf.text(note))
   }
 

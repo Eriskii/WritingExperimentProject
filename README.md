@@ -7,6 +7,13 @@ conversation, looks after the whole vault.
 - **Commands in the text.** `!!she finds the letter, but doesn't open it!!` runs when you type
   the closing `!!`, disappears, and the agent takes it from there: it reads what it needs, then
   writes where the command was. A `!!` right after a word is just emphasis.
+- **Several at once.** A command that opens with `!~` instead, `!~what does she hear?!!`, is queued:
+  a dot stays where it was, and it goes to the agent together with the next `!!command!!` or message,
+  or when you press the button with their number above the arrow.
+- **Quoting.** Select something in a note and press the quote button in the margin (or right-click,
+  or give *Quote the selection to the agent* a hotkey). It joins the queue, and you can say something
+  about it there. The queue is above the message box, where you can reword things or take them out. It
+  is still there after Obsidian restarts.
 - **The line** down the right of the note is the agent's context window, filling from the top.
   Lengths on it are tokens: thick where the agent read, dotted where it thought, thin for messages.
   Each dot is a change it made: filled if it is in this note, hollow if it is in another. Click one
@@ -64,6 +71,7 @@ Obsidian  ── plugin (src/) ──stdin/stdout──  helper (agent/) ── 
 | Path | What it does |
 | --- | --- |
 | `src/commands.ts` | Finds commands as they are typed |
+| `src/queue.ts` | What is queued, kept between runs, and showing it |
 | `src/desk.ts` | The agent's writing: streamed in, settled, undone, reverted, while you type around it |
 | `src/tabs.ts` | The writer's tabs and panes |
 | `src/shelf.ts`, `src/vault.ts` | The way to the notes, and what is not one |

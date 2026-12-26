@@ -265,6 +265,7 @@ export class Workspace extends Events {
   getLeaf = (kind?: unknown) => (this.active ? (kind === 'tab' ? this.leaf(this.active.parent) : this.active) : this.leaf())
   createLeafBySplit = () => (this.active = this.leaf())
   getMostRecentLeaf = () => this.active
+  getActiveViewOfType = (type: any) => (this.active?.view instanceof type ? this.active!.view : null)
   revealLeaf = async (leaf: WorkspaceLeaf) => leaf.parent.select(leaf)
   setActiveLeaf(leaf: WorkspaceLeaf) {
     this.active = leaf
@@ -388,6 +389,15 @@ export class Notice {
   constructor(text: string) {
     Notice.shown.push(text)
   }
+}
+
+export function debounce(run: () => void, wait: number) {
+  let waiting: ReturnType<typeof setTimeout> | undefined
+  const soon = () => {
+    clearTimeout(waiting)
+    waiting = setTimeout(run, wait)
+  }
+  return Object.assign(soon, { cancel: () => clearTimeout(waiting) })
 }
 
 export const Platform = { isMacOS: true }
