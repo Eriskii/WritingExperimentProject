@@ -7,7 +7,7 @@
 import type { EditorView } from '@codemirror/view'
 import { Component, MarkdownView, setIcon, setTooltip, type App } from 'obsidian'
 import { AsideView, type Siding } from './aside'
-import type { Edit, Stretch } from './conversation'
+import type { Edit, Kind, Stretch } from './conversation'
 import { showDiff } from './diff'
 import { Messages, type Talk } from './messages'
 import { waiting, type Queuing } from './queue'
@@ -25,6 +25,9 @@ const EDGE = 4
 const REACH = 16
 /** A selection has to stand this long, in milliseconds, before the button that quotes it shows. */
 const SETTLED = 150
+
+/** What the parts of the context are called. */
+const PARTS: Record<Kind, string> = { base: 'Instructions', talk: 'Messages', thinking: 'Thinking', reading: 'Reading', writing: 'Writing' }
 
 /** What the line and the messages can have done. */
 export interface Actions extends Talk, Queuing {
@@ -86,6 +89,8 @@ export class Rail extends Component {
   private readonly handle = this.strip.createEl('button', { cls: 'wep-handle clickable-icon' })
   /** Sends what is queued while the messages, where the queue is, are shut. */
   private readonly sender = this.strip.createEl('button', { cls: 'wep-sender mod-cta' })
+  /** How full the context is, as a ring. */
+  private readonly gauge = this.strip.createEl('button', { cls: 'wep-gauge' })
   private readonly quoter = this.el.createEl('button', { cls: 'wep-quoter clickable-icon' })
   private offering: number | undefined
   private readonly area = this.el.createDiv({ cls: 'wep-area' })
@@ -98,8 +103,8 @@ export class Rail extends Component {
   private aside: AsideView | null = null
   private host: HTMLElement | null = null
   private view: MarkdownView | null = null
-  /** The edit whose diff is shown, and what shows it. */
-  private shown: { call: string; el: HTMLElement } | null = null
+  /** What pops up beside the line: the diff of an edit, by its call, or without one how full the context is. */
+  private shown: { call: string | null; el: HTMLElement } | null = null
   private news = false
   /** The pane changed size: the line is redrawn, and the message area leaves the text enough room. */
   private readonly resized = new ResizeObserver(() => {
@@ -148,6 +153,7 @@ export class Rail extends Component {
     )
     this.register(this.actions.queue.on(() => this.draw()))
     this.registerDomEvent(this.sender, 'click', () => void this.actions.send(''))
+    this.registerDomEvent(this.gauge, 'click', () => (this.shown?.call === null ? this.hideDiff() : this.showContext()))
     // Pressing it takes neither the selection nor the focus from the note.
     this.registerDomEvent(this.quoter, 'pointerdown', (event) => event.preventDefault())
     this.registerDomEvent(this.quoter, 'mousedown', (event) => event.preventDefault())
@@ -157,7 +163,7 @@ export class Rail extends Component {
     })
     this.drags()
     this.registerDomEvent(document, 'pointerdown', (event) => {
-      if (this.shown && !this.shown.el.contains(event.target as Node) && !this.dots.contains(event.target as Node)) this.hideDiff()
+      if (this.shown && ![this.shown.el, this.dots, this.gauge].some((el) => el.contains(event.target as Node))) this.hideDiff()
     })
     this.registerDomEvent(document, 'keydown', (event) => event.key === 'Escape' && this.hideDiff())
     this.attach()
@@ -294,7 +300,7 @@ export class Rail extends Component {
     let from: { x: number; width: number } | null = null
     let dragged = false
     this.registerDomEvent(this.strip, 'pointerdown', (event) => {
-      if (event.button || [this.dots, this.sender].some((el) => el.contains(event.target as Node))) return
+      if (event.button || [this.dots, this.sender, this.gauge].some((el) => el.contains(event.target as Node))) return
       from = { x: event.clientX, width: this.space }
       dragged = false
       this.strip.setPointerCapture(event.pointerId)
@@ -385,6 +391,15 @@ export class Rail extends Component {
     const { context, tokens } = conversation
     const full = context && tokens ? `${count(tokens)} of ${count(context.limit)} tokens, then it compacts the conversation` : 'Nothing in the context yet'
     setTooltip(this.track, full, { placement: 'left' })
+    setTooltip(this.gauge, full, { placement: 'left' })
+    this.gauge.style.setProperty('--wep-full', `${this.percent}%`)
+    if (this.shown?.call === null) this.fillContext(this.shown.el)
+  }
+
+  /** How full the context is, in percent. */
+  private get percent(): number {
+    const { context, tokens } = this.actions.conversation
+    return context ? Math.min(100, Math.round((100 * tokens) / context.limit)) : 0
   }
 
   private drawStretches(stretches: Stretch[], height: number): void {
@@ -394,7 +409,7 @@ export class Rail extends Component {
       el.style.top = `${from * height}px`
       el.style.height = `${(to - from) * height}px`
       const more = did.length > 3 ? `, and ${did.length - 3} more` : ''
-      const what = { base: 'Instructions', talk: 'Messages', thinking: 'Thinking', reading: '', writing: '' }[kind] || did.slice(0, 3).join(', ') + more
+      const what = did.length ? did.slice(0, 3).join(', ') + more : PARTS[kind]
       setTooltip(el, `${what}: about ${count(Math.round(tokens))} tokens`, { placement: 'left' })
     }
     while (this.stretches.children.length > stretches.length) this.stretches.lastElementChild!.remove()
@@ -410,7 +425,7 @@ export class Rail extends Component {
 
   private showDiff(edit: Edit, dot: HTMLElement): void {
     this.hideDiff()
-    const el = this.el.createDiv({ cls: 'wep-diff' })
+    const el = this.el.createDiv({ cls: 'wep-pop wep-diff' })
     const head = el.createDiv({ cls: 'wep-diff-head' })
     head.createDiv({ cls: 'wep-diff-title', text: edit.reverted ? `${edit.text} (reverted)` : edit.text })
     const show = head.createEl('button', { cls: 'wep-link', text: 'Show in note' })
@@ -421,11 +436,40 @@ export class Rail extends Component {
     const asked = this.actions.conversation.askedFor(edit)
     if (asked) el.createDiv({ cls: 'wep-diff-for', text: asked })
     showDiff(el.createDiv({ cls: 'wep-diff-text' }), edit.change)
-    // Level with its dot, as far as the pane allows.
-    const middle = dot.getBoundingClientRect().top - this.el.getBoundingClientRect().top
-    el.style.top = `${Math.max(8, Math.min(middle - 24, this.el.clientHeight - el.offsetHeight - 8))}px`
-    this.shown = { call: edit.call, el }
+    this.pop(edit.call, el, dot)
+  }
+
+  /** Pops something up level with what it belongs to, as far as the pane allows. */
+  private pop(call: string | null, el: HTMLElement, by: HTMLElement): void {
+    const middle = by.getBoundingClientRect().top - this.el.getBoundingClientRect().top
+    el.style.top = `${Math.max(8, Math.min(middle - 24, this.el.clientHeight - this.covered - el.offsetHeight - 8))}px`
+    this.shown = { call, el }
     this.draw()
+  }
+
+  private showContext(): void {
+    this.hideDiff()
+    const el = this.el.createDiv({ cls: 'wep-pop wep-context' })
+    this.fillContext(el)
+    this.pop(null, el, this.gauge)
+  }
+
+  /** How full the context is, and with what. */
+  private fillContext(el: HTMLElement): void {
+    const { context, tokens, line, entries } = this.actions.conversation
+    el.empty()
+    if (!context || !tokens) return void el.createDiv({ text: 'Nothing in the context yet.' })
+    el.createDiv({ cls: 'wep-context-full', text: `${this.percent}% full` })
+    el.createDiv({ text: `${count(tokens)} of ${count(context.limit)} tokens` })
+    const parts = el.createDiv({ cls: 'wep-context-parts' })
+    for (const [kind, name] of Object.entries(PARTS)) {
+      const size = line.stretches.reduce((sum, stretch) => (stretch.kind === kind ? sum + stretch.tokens : sum), 0)
+      if (!size) continue
+      const summed = kind === 'base' && entries.some((entry) => entry.kind === 'sums')
+      parts.createSpan({ text: summed ? 'Instructions and summary' : name })
+      parts.createSpan({ text: count(Math.round(size)) })
+    }
+    el.createDiv({ text: `At ${count(context.limit)} it compacts by itself.` })
   }
 
   private hideDiff(): void {

@@ -105,7 +105,7 @@
 
 .wep-track {
   position: absolute;
-  inset: 16px 0 calc(var(--wep-covered, 0px) + 54px);
+  inset: 16px 0 calc(var(--wep-covered, 0px) + 82px);
 }
 
 /* All the context there is. */
@@ -285,10 +285,45 @@
   box-sizing: content-box;
 }
 
+/* How full the context is: a ring that closes. */
+@property --wep-full {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
+
+.wep-strip button.wep-gauge {
+  position: absolute;
+  bottom: calc(var(--wep-covered, 0px) + 46px);
+  left: 2px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  cursor: var(--cursor-link);
+  transition: --wep-full 600ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.wep-gauge::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: conic-gradient(var(--text-accent) var(--wep-full), var(--background-modifier-border-hover) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+}
+
+.wep-gauge:hover::before {
+  inset: 3px;
+}
+
 /* How much is queued, to send it while the messages are shut. */
 .wep-strip button.wep-sender {
   position: absolute;
-  bottom: calc(var(--wep-covered, 0px) + 46px);
+  bottom: calc(var(--wep-covered, 0px) + 78px);
   left: 2px;
   display: none;
   width: 24px;
@@ -305,7 +340,7 @@
 }
 
 .wep-strip:has(.wep-sender.is-shown) .wep-track {
-  bottom: calc(var(--wep-covered, 0px) + 82px);
+  bottom: calc(var(--wep-covered, 0px) + 114px);
 }
 
 /* Quotes what is selected, from the margin beside it. */
@@ -324,12 +359,11 @@
   animation: wep-appear 120ms ease-out;
 }
 
-/* A dot's change */
+/* A dot's change, or how full the context is */
 
-.wep-diff {
+.wep-pop {
   position: absolute;
   right: calc(100% + 2px);
-  width: min(440px, 60vw);
   max-height: min(60%, 480px);
   overflow-y: auto;
   padding: var(--size-4-3) var(--size-4-4);
@@ -340,6 +374,34 @@
   font-size: var(--font-ui-small);
   user-select: text;
   animation: wep-appear 120ms ease-out;
+}
+
+.wep-diff {
+  width: min(440px, 60vw);
+}
+
+.wep-context {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wep-context-full {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.wep-context-parts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--size-2-1) var(--size-4-6);
+  margin: var(--size-4-2) 0;
+  padding: var(--size-4-2) 0;
+  border-block: 1px solid var(--background-modifier-border);
+}
+
+.wep-context-parts > :nth-child(even) {
+  text-align: right;
 }
 
 .wep-diff-head {
@@ -862,7 +924,7 @@
 @media (prefers-reduced-motion: reduce) {
   .wep-fresh,
   .wep-revising,
-  .wep-diff,
+  .wep-pop,
   .wep-area > .wep-messages.wep-aside,
   .wep-rail.is-running .wep-end {
     animation: none;
@@ -877,6 +939,7 @@
   .wep-rail,
   .wep-stretch,
   .wep-end,
+  .wep-strip button.wep-gauge,
   .wep-strip button.wep-dot {
     transition: none;
   }

@@ -804,3 +804,33 @@ it('gives back what could not be asked on the side, and stops an answer', async 
   ;[...document.querySelectorAll<HTMLElement>('.modal button')].find((found) => found.textContent === 'Clear')!.click()
   await vi.waitFor(() => expect([aside(), plugin.conversation.entries.length]).toEqual([null, 0]))
 }, 20000)
+
+it('has a ring that fills with the context, and says with what', async () => {
+  const view = await open('Ch/3.md')
+  const gauge = rail().querySelector<HTMLElement>('.wep-gauge')!
+  const pop = () => rail().querySelector<HTMLElement>('.wep-pop')
+  const full = () => [gauge.style.getPropertyValue('--wep-full'), gauge.getAttribute('aria-label')]
+  expect(full()).toEqual(['0%', 'Nothing in the context yet'])
+  model.tokens = 40_000
+  model.scripts.push(call('read', { note: 'Cast' }), says('Read.'))
+  type(view, 13, '!!look!!')
+  await settled('Read.')
+  await vi.waitFor(() => expect(full()).toEqual(['25%', '40k of 160k tokens, then it compacts the conversation']))
+  gauge.click()
+  const parts = () => [...pop()!.querySelectorAll('.wep-context-parts span')].map((part) => part.textContent)
+  expect(pop()!.textContent).toMatch(/^25% full40k of 160k tokensInstructions.*Messages.*Reading.*At 160k it compacts by itself\.$/)
+  expect(parts().filter((_, index) => index % 2 === 0)).toEqual(['Instructions', 'Messages', 'Reading'])
+
+  // It keeps up while it is open.
+  model.tokens = 80_000
+  model.scripts.push(says('Again.'))
+  await plugin.send('And again')
+  await settled('Again.')
+  await vi.waitFor(() => expect(pop()!.textContent).toMatch(/^50% full80k of/))
+  gauge.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+  gauge.click()
+  expect(pop()).toBeNull()
+  gauge.click()
+  document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+  expect(pop()).toBeNull()
+}, 15000)

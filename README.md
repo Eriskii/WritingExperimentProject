@@ -20,6 +20,8 @@ conversation, looks after the whole vault.
   for its diff. The line stands for the first 40,000 tokens to begin with, fading out at the end,
   and for twice as many each time it fills up. Once it stands for the whole context and is full, the
   conversation is summed up and the line starts again.
+- **The ring** under the line closes as the context fills. Hover it for how many tokens there are, or
+  click it for what they are.
 - **The messages** slide out from behind the line, with a box to write to the agent. Click the
   arrow at the bottom, or drag the line; drag it back to make them narrower or shut them. They open
   by themselves when the agent asks you something. **Stop** ends its turn where it is.

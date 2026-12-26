@@ -100,7 +100,7 @@ export interface Summing extends Talk {
 }
 
 /** A number of tokens, in short. */
-export const count = (number: number) => (number < 1000 ? String(number) : `${Math.round(number / 1000)}k`)
+export const count = (number: number) => (number < 1000 ? String(number) : number < 999_500 ? `${Math.round(number / 1000)}k` : `${+(number / 1e6).toFixed(1)}M`)
 
 /** Shows a draft where the messages are. */
 export class SummaryView extends Component {
