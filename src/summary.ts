@@ -7,7 +7,7 @@ import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirr
 import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { Component, type App } from 'obsidian'
-import { Conversation } from './conversation'
+import { SideTalk } from './conversation'
 import { freshen, marks } from './marks'
 import { Messages, type Talk } from './messages'
 import { applied, changeSet, findPassage } from './positions'
@@ -16,7 +16,7 @@ import { changesBetween } from './revise'
 
 /** The summary, and what is said about it. */
 export class Draft {
-  readonly talk = new Conversation()
+  readonly talk = new SideTalk()
   readonly editor: EditorView
   /** The agent is still writing it, and nobody can change it yet. */
   writing = true
@@ -116,7 +116,7 @@ export class SummaryView extends Component {
     const confirm = head.createEl('button', { cls: 'mod-cta', text: 'Compact' })
     const about = el.createDiv({ cls: 'wep-summary-about' })
     el.createDiv({ cls: 'wep-summary-text' }).append(draft.editor.dom)
-    this.messages = this.addChild(new Messages(app, el, summing, 'Ask for changes'))
+    this.messages = this.addChild(new Messages(app, el, summing, { hint: 'Ask for changes' }))
     this.registerDomEvent(cancel, 'click', () => void summing.cancel())
     this.registerDomEvent(confirm, 'click', () => void summing.confirm())
     const show = () => {

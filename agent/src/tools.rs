@@ -6,7 +6,7 @@
 //! words there as the model writes them (see `stream`), and the call settles them.
 
 use crate::bridge::Bridge;
-use crate::message::changed;
+use crate::message::{Message, Part, changed};
 use crate::seen::Seen;
 use erisharness::tools::{Tool, ToolContext, ToolOutput};
 use futures_util::future::BoxFuture;
@@ -204,6 +204,20 @@ fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 impl Desk {
+    /// What the writer asks as the agent reads it, with what changed in the notes it has seen.
+    pub async fn compose(&self, seen: &mut Seen, parts: &[Part], stopped: bool) -> anyhow::Result<String> {
+        let texts = self.bridge.ask(json!({"texts": seen.notes()})).await?;
+        let mut changes = Vec::new();
+        for note in seen.notes() {
+            let text = texts[&note].as_str();
+            if let Some(change) = seen.changes(&note, text) {
+                changes.push((note.clone(), change));
+                seen.now(&note, text)?;
+            }
+        }
+        Ok(Message { parts, read: &|note| seen.has(note), changes: &changes, stopped }.compose())
+    }
+
     async fn ask(&self, question: Value) -> Result<Value, String> {
         self.bridge.ask(question).await.map_err(|error| format!("{error:#}"))
     }
@@ -211,34 +225,23 @@ impl Desk {
 
 async fn read(desk: &Desk, args: &Value) -> Result<String, String> {
     let mut seen = desk.seen.lock().await;
-    let (note, text) = fetch(desk, args).await?;
-    seen.now(&note, Some(&text)).map_err(|error| format!("{error:#}"))?;
-    part(&note, &text, from_line(args))
+    let answer = desk.ask(json!({"read": {"note": required(args, "note")?}})).await?;
+    let (note, text) = (required(&answer, "note")?, required(&answer, "text")?);
+    seen.now(note, Some(text)).map_err(|error| format!("{error:#}"))?;
+    part(note, text, args["from_line"].as_u64().unwrap_or(1).max(1) as usize)
 }
 
-/// What the tools that change nothing give an agent that will not remember it, so nothing it
-/// reads counts as seen.
-pub async fn aside(desk: &Desk, name: &str, args: &Value) -> Result<String, String> {
+/// Runs a tool beside the conversation, where only those that change nothing do anything. `refused`
+/// is what the others say.
+pub async fn look(desk: &Desk, name: &str, args: &Value, refused: &str) -> Result<String, String> {
     match name {
-        "read" => {
-            let (note, text) = fetch(desk, args).await?;
-            part(&note, &text, from_line(args))
-        }
+        "read" => read(desk, args).await,
         "list" => list(desk, args).await,
         "search" => search(desk, args).await,
+        "tabs" => tabs(desk).await,
         "ask" => Err("Ask them in your reply instead.".into()),
-        _ => Err("Not now: until the writer is done with the summary, only @summary can be changed.".into()),
+        _ => Err(refused.into()),
     }
-}
-
-/// The note to read, and its text.
-async fn fetch(desk: &Desk, args: &Value) -> Result<(String, String), String> {
-    let answer = desk.ask(json!({"read": {"note": required(args, "note")?}})).await?;
-    Ok((required(&answer, "note")?.to_owned(), required(&answer, "text")?.to_owned()))
-}
-
-fn from_line(args: &Value) -> usize {
-    args["from_line"].as_u64().unwrap_or(1).max(1) as usize
 }
 
 /// The note's lines from `from` on, as many as one read gives.

@@ -645,3 +645,162 @@ it('keeps the queue for the next run, and finds its places again', async () => {
   expect(inputs()[0]).toContain('A new beginning. She stopped. ⟦@1⟧')
   expect(inputs()[0]).toContain('<quote note="Cast.md" line="1">\nkind\n</quote>\n<remark>\ncolder\n</remark>')
 }, 20000)
+
+const aside = () => rail().querySelector<HTMLElement>('.wep-aside')
+const askAside = (text: string) => {
+  const box = aside()?.querySelector<HTMLElement>('.wep-box')
+  if (box) {
+    const input = box.querySelector('textarea')!
+    input.value = text
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    return
+  }
+  const main = rail().querySelector<HTMLElement>('.wep-box')!
+  main.querySelector('textarea')!.value = text
+  main.querySelector<HTMLElement>('.wep-ask-aside')!.click()
+}
+const inAside = (text: string) => [...aside()!.querySelectorAll('button')].find((found) => found.textContent === text)!
+const answered = async (said: string) => {
+  await vi.waitFor(() => expect(aside()?.querySelector('.wep-log')?.textContent).toContain(said), 3000)
+  await vi.waitFor(() => expect(plugin.sideTalk.running).toBe(false))
+}
+
+it('asks on the side, where the agent only reads, and leaves nothing in the conversation', async () => {
+  await open('Ch/3.md')
+  plugin.rail.open(true)
+  model.scripts.push(says('Hello.'))
+  ask('Hi')
+  await settled('Hello.')
+  const main = model.requests[0].input
+  model.scripts.push(
+    call('read', { note: 'Cast' }),
+    call('edit', { note: 'Cast', old: 'kind', new: 'cold' }),
+    call('close', { which: 'all' }),
+    call('ask', { question: 'Which one?' }),
+    says('Her brother, perhaps.'),
+  )
+  askAside('who wrote it?')
+  await answered('Her brother, perhaps.')
+  expect([app.vault.texts.get('Cast.md'), app.workspace.getLeavesOfType('markdown').length]).toEqual(['Anna is kind.', 1])
+  expect([...aside()!.querySelectorAll('.wep-does')].map((line) => [line.textContent, line.classList.contains('is-undone')])).toEqual([
+    ['Read Cast', false],
+    ['Edited Cast', true],
+    ['Closed all tabs', true],
+  ])
+  expect(aside()!.querySelector('.wep-bubble')?.textContent).toBe('who wrote it?')
+  // It saw the conversation, and the conversation saw nothing of it.
+  const first = model.requests[1]
+  expect(first.input.slice(0, main.length)).toEqual(main)
+  expect([first.tools, first.instructions]).toEqual([model.requests[0].tools, model.requests[0].instructions])
+  expect(first.input.at(-1).content[0].text).toMatch(/^<message [^>]*>\nwho wrote it\?\n<\/message>[^]*This is asked on the side/)
+  expect(model.read()).toMatch(/Anna is kind\.\n+Nothing can be changed on the side[^]*Nothing can be changed on the side[^]*Ask them in your reply/)
+  expect(plugin.conversation.entries).toHaveLength(2)
+
+  // It goes on where it was, and is told what changed in what it read there.
+  app.vault.texts.set('Cast.md', 'Anna is tired.')
+  const before = model.requests.at(-1).input
+  model.scripts.push(says('Or her aunt.'))
+  askAside('who else?')
+  await answered('Or her aunt.')
+  expect(model.requests.at(-1).input.slice(0, before.length)).toEqual(before)
+  expect(inputs().at(-1)).toMatch(/who else\?[^]*<changed note="Cast.md"[^]*\+Anna is tired\./)
+  expect(inputs().at(-1)).not.toContain('This is asked on the side')
+
+  inAside('Close').click()
+  await vi.waitFor(() => expect(aside()).toBeNull())
+  model.scripts.push(says('Fine.'))
+  ask('Go on')
+  await settled('Fine.')
+  const now = inputs()
+  expect(now).toHaveLength(3)
+  expect(now.join()).not.toMatch(/who wrote it|Cast|brother/)
+}, 20000)
+
+it('adds what was asked on the side to the conversation, once the agent is done', async () => {
+  const view = await open('Ch/3.md')
+  plugin.rail.open(true)
+  let go = () => {}
+  model.scripts.push(async (say, body) => {
+    await new Promise<void>((resolve) => (go = resolve))
+    await call('write', { to: '@1', text: 'Rain.' })(say, body)
+  })
+  type(view, 13, '!!go on!!')
+  await vi.waitFor(() => expect(model.requests).toHaveLength(1))
+
+  // Asked while the agent is at work, which goes on.
+  model.scripts.push(call('read', { note: 'Cast' }), says('She is kind.'))
+  askAside('what is Anna like?')
+  await answered('She is kind.')
+  expect([plugin.conversation.running, inAside('Add to chat').disabled]).toEqual([true, true])
+  model.scripts.push(says('Written.'))
+  go()
+  await settled('Written.')
+  expect(textOf(view)).toBe('She stopped. Rain.')
+  expect(inAside('Add to chat').disabled).toBe(false)
+  const asked = model.requests.length
+  inAside('Add to chat').click()
+  await vi.waitFor(() => expect(aside()).toBeNull())
+  const kinds = ['command', 'does', 'says', 'message', 'does', 'says']
+  expect(plugin.conversation.entries.map(({ kind }: any) => kind)).toEqual(kinds)
+  expect([plugin.conversation.running, model.requests.length]).toEqual([false, asked])
+  // What it did there is no change to revert, and what it did for the command still is.
+  await vi.waitFor(() => expect([...rail().querySelectorAll('.wep-revert')].map((found) => found.textContent)).toEqual(['Revert 1 change']))
+
+  // It remembers it, and the note it read there.
+  app.vault.texts.set('Cast.md', 'Anna is tired.')
+  model.scripts.push(says('I know.'))
+  ask('as we said')
+  await settled('I know.')
+  expect(model.read()).toMatch(/Written\.\n<message [^]*what is Anna like\?[^]*Anna is kind\.[^]*She is kind\.\n<message [^]*as we said[^]*<changed note="Cast.md"/)
+  expect(model.read()).not.toContain('This is asked on the side')
+  const { entries } = await plugin.helper.call('conversation')
+  expect(entries.filter(({ kind }: any) => kind !== 'result').map(({ kind }: any) => kind)).toEqual([...kinds, 'message', 'says'])
+}, 20000)
+
+it('gives back what could not be asked on the side, and stops an answer', async () => {
+  const view = await open('Ch/3.md')
+  plugin.rail.open(true)
+  askAside('who?')
+  await vi.waitFor(() => expect(rail().querySelector('.wep-error')?.textContent).toContain('no script'))
+  const box = rail().querySelector<HTMLTextAreaElement>('.wep-box textarea')!
+  expect([aside(), box.value]).toEqual([null, 'who?'])
+
+  // Quotes go along. A command that is queued asks for a change, so it stays.
+  type(view, 13, '!~go on!!')
+  await vi.waitFor(() => expect(rows()).toHaveLength(1))
+  select(view, 'She stopped')
+  plugin.commands.get('quote')()
+  model.scripts.push(says('Because of the letter.'))
+  askAside('why?')
+  await answered('Because of the letter.')
+  expect(inputs().at(-1)).toMatch(/^<quote note="Ch\/3.md" line="1">\nShe stopped\n<\/quote>\n\n<message [^>]*>\nwhy\?/)
+  expect([rows().length, row(0).text, aside()!.querySelectorAll('.wep-queued').length]).toEqual([1, 'go on', 0])
+  plugin.commands.get('quote')()
+  await vi.waitFor(() => expect(aside()!.querySelectorAll('.wep-queued')).toHaveLength(1))
+  expect(document.activeElement).toBe(aside()!.querySelector('.wep-queued textarea'))
+
+  askAside('and then?')
+  await vi.waitFor(() => expect(aside()!.querySelector('.wep-error')?.textContent).toContain('no script'))
+  expect([aside()!.querySelector<HTMLTextAreaElement>('.wep-box textarea')!.value, aside()!.querySelectorAll('.wep-queued').length]).toEqual(['and then?', 1])
+  expect(aside()!.querySelectorAll('.wep-message')).toHaveLength(1)
+
+  model.scripts.push(() => new Promise(() => {}))
+  askAside('and then?')
+  const count = model.requests.length
+  await vi.waitFor(() => expect(model.requests).toHaveLength(count + 1))
+  expect(inAside('Add to chat').disabled).toBe(true)
+  aside()!.querySelector<HTMLElement>('.wep-stop')!.click()
+  await vi.waitFor(() => expect(plugin.sideTalk.running).toBe(false))
+  // Only what was answered is added.
+  inAside('Add to chat').click()
+  await vi.waitFor(() => expect(aside()).toBeNull())
+  expect(plugin.conversation.entries.map(({ text }: any) => text)).toEqual(['She stopped\nwhy?'.replace('She stopped', '“She stopped”'), 'Because of the letter.'])
+
+  // Clearing the conversation closes one too.
+  model.scripts.push(says('Yes.'))
+  askAside('really?')
+  await answered('Yes.')
+  plugin.clear()
+  ;[...document.querySelectorAll<HTMLElement>('.modal button')].find((found) => found.textContent === 'Clear')!.click()
+  await vi.waitFor(() => expect([aside(), plugin.conversation.entries.length]).toEqual([null, 0]))
+}, 20000)

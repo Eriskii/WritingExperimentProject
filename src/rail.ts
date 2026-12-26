@@ -6,6 +6,7 @@
  */
 import type { EditorView } from '@codemirror/view'
 import { Component, MarkdownView, setIcon, setTooltip, type App } from 'obsidian'
+import { AsideView, type Siding } from './aside'
 import type { Edit, Stretch } from './conversation'
 import { showDiff } from './diff'
 import { Messages, type Talk } from './messages'
@@ -93,6 +94,8 @@ export class Rail extends Component {
   private readonly clear: HTMLButtonElement
   /** The summary being looked over, in place of the messages. */
   private summary: SummaryView | null = null
+  /** What is asked on the side, over the end of the messages. */
+  private aside: AsideView | null = null
   private host: HTMLElement | null = null
   private view: MarkdownView | null = null
   /** The edit whose diff is shown, and what shows it. */
@@ -121,7 +124,7 @@ export class Rail extends Component {
     link('Prompt', 'Show everything the agent is told before the conversation', () => void actions.showPrompt())
     this.compact = link('Compact', 'Put a summary in place of the conversation, once you have looked it over', () => void actions.compact())
     this.clear = link('Clear', 'Start a new conversation', () => actions.clear())
-    this.messages = this.addChild(new Messages(app, el, actions, 'Message', welcome, actions))
+    this.messages = this.addChild(new Messages(app, el, actions, { hint: 'Message', empty: welcome, queuing: actions }))
     setIcon(this.quoter, 'quote')
     setTooltip(this.quoter, 'Quote to the agent', { placement: 'left' })
     this.quoter.hide()
@@ -255,8 +258,21 @@ export class Rail extends Component {
     this.resize(this.space, false)
     this.area.inert = !open
     if (changed) this.actions.keepLayout()
-    if (open) (this.summary ?? this).messages.arrive(focus)
+    if (open) this.current.arrive(focus)
     this.draw()
+  }
+
+  /** Where the writer writes to the agent now. */
+  get current(): Messages {
+    return (this.summary ?? this.aside ?? this).messages
+  }
+
+  /** Shows a talk on the side, or no longer. */
+  side(siding: Siding | null): void {
+    if (this.aside) this.removeChild(this.aside)
+    this.aside = siding && this.addChild(new AsideView(this.app, this.area, siding, this.actions, this.actions.conversation))
+    this.area.toggleClass('is-aside', Boolean(siding))
+    this.open(siding ? true : this.actions.layout.open, true)
   }
 
   /** Shows a summary to look over in place of the messages, or the messages again. */

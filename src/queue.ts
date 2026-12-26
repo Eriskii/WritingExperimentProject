@@ -120,18 +120,18 @@ export class Queue {
     this.changed()
   }
 
-  /** Takes everything out to be sent. Until that is settled it is neither here nor lost. */
-  take(): Item[] {
-    const items = this.list
-    this.list = []
+  /** Takes everything out to be sent, or only some of it. Until that is settled it is neither here nor lost. */
+  take(which: (item: Item) => boolean = () => true): Item[] {
+    const items = this.list.filter(which)
+    this.list = this.list.filter((item) => !items.includes(item))
     for (const listener of this.listeners) listener()
     return items
   }
 
-  /** It was sent, or else it goes back to the front. */
+  /** It was sent, or else it goes back to where it was. */
   settle(items: Item[], sent: boolean): void {
     if (sent) for (const item of items) this.desk.release(item)
-    else this.list.unshift(...items)
+    else this.list = [...items, ...this.list].sort((a, b) => a.id - b.id)
     this.changed()
   }
 
@@ -180,9 +180,10 @@ export interface Queuing {
   leaveQueued(item: Item): void
 }
 
+export const isQuote = (item: Item): boolean => item.quote !== undefined
 /** What can be sent: a quote, or a command that still says something. */
-const ready = (item: Item): boolean => item.quote !== undefined || Boolean(item.text.trim())
-export const waiting = (queue: Queue): number => queue.items.filter(ready).length
+const ready = (item: Item): boolean => isQuote(item) || Boolean(item.text.trim())
+export const waiting = (queue: Queue, which = (_item: Item) => true): number => queue.items.filter((item) => which(item) && ready(item)).length
 
 export class QueueView extends Component {
   private readonly list: HTMLElement
@@ -192,6 +193,8 @@ export class QueueView extends Component {
     private readonly el: HTMLElement,
     private readonly queuing: Queuing,
     private readonly send: () => void,
+    /** What of it is shown, and sent. */
+    private readonly only?: (item: Item) => boolean,
   ) {
     super()
     this.list = el.createDiv({ cls: 'wep-queue-list' })
@@ -211,7 +214,8 @@ export class QueueView extends Component {
   private draw(): void {
     const { queue } = this.queuing
     const rows = new Map([...this.list.children].map((row) => [(row as HTMLElement).dataset.queued, row as HTMLElement]))
-    for (const [index, item] of queue.items.entries()) {
+    const items = queue.items.filter(this.only ?? (() => true))
+    for (const [index, item] of items.entries()) {
       const row = rows.get(String(item.id)) ?? this.row(item)
       rows.delete(String(item.id))
       // Moved only when it has to be, since that takes the cursor out of it.
@@ -224,15 +228,15 @@ export class QueueView extends Component {
       fit(input)
     }
     for (const gone of rows.values()) gone.remove()
-    this.el.toggleClass('is-empty', !queue.items.length)
-    const count = waiting(queue)
+    this.el.toggleClass('is-empty', !items.length)
+    const count = waiting(queue, this.only)
     this.button.setText(count > 1 ? `Send all ${count}` : 'Send')
     this.button.toggleAttribute('disabled', !count)
   }
 
   private row(item: Item): HTMLElement {
     const { queue } = this.queuing
-    const quoted = item.quote !== undefined
+    const quoted = isQuote(item)
     const row = createDiv({ cls: `wep-queued ${quoted ? 'is-quote' : 'is-command'}` })
     row.dataset.queued = String(item.id)
     const place = row.createEl('button', { cls: 'wep-link wep-queued-place' })

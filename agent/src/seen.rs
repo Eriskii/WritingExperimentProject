@@ -57,6 +57,32 @@ impl Seen {
         })
     }
 
+    /// The same, for an agent that looks at the notes on the side: what it sees there is not kept.
+    pub fn aside(&self) -> Self {
+        Self { notes: self.notes.clone(), file: PathBuf::new() }
+    }
+
+    /// Takes in what is different in `now` from how it was `then`, except in notes this has come to
+    /// know otherwise since. Gives the notes it took in.
+    pub fn follow(&mut self, then: &Seen, now: &Seen) -> Result<Vec<String>> {
+        let mut notes: Vec<String> = then.notes.keys().chain(now.notes.keys()).cloned().collect();
+        notes.sort();
+        notes.dedup();
+        notes.retain(|note| {
+            let was = then.notes.get(note);
+            was != now.notes.get(note) && was == self.notes.get(note)
+        });
+        for note in &notes {
+            self.like(note, now)?;
+        }
+        Ok(notes)
+    }
+
+    /// Knows a note as `other` does.
+    pub fn like(&mut self, note: &str, other: &Seen) -> Result<()> {
+        self.now(note, other.notes.get(note).map(String::as_str))
+    }
+
     /// A note was moved, or a folder with the notes in it.
     pub fn moved(&mut self, from: &str, to: &str) -> Result<()> {
         let moved = std::mem::take(&mut self.notes).into_iter().map(|(note, text)| {
@@ -74,6 +100,9 @@ impl Seen {
     }
 
     fn save(&self) -> Result<()> {
+        if self.file.as_os_str().is_empty() {
+            return Ok(());
+        }
         write_whole(&self.file, &serde_json::to_vec(self)?)
     }
 }
@@ -108,6 +137,21 @@ mod tests {
         assert!(seen.changes("a.md", Some(&long)).unwrap().contains("Read it again"));
         seen.now("a.md", None).unwrap();
         assert!(!seen.has("a.md"));
+    }
+
+    #[test]
+    fn what_was_seen_on_the_side_can_be_taken_in() {
+        let known = |notes: &[(&str, &str)]| {
+            let mut seen = Seen::default();
+            notes.iter().for_each(|(note, text)| seen.now(note, Some(text)).unwrap());
+            seen
+        };
+        let then = known(&[("a", "1"), ("b", "1"), ("gone", "1"), ("same", "1")]);
+        let mut seen = known(&[("a", "1"), ("b", "2"), ("gone", "1"), ("same", "3")]);
+        // `b` has been read again since, and `same` was not seen on the side.
+        let side = known(&[("a", "5"), ("b", "5"), ("new", "5"), ("same", "1")]);
+        assert_eq!(seen.follow(&then, &side).unwrap(), ["a", "gone", "new"]);
+        assert_eq!(seen.notes, known(&[("a", "5"), ("b", "2"), ("new", "5"), ("same", "3")]).notes);
     }
 
     #[test]

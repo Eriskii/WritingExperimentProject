@@ -225,3 +225,27 @@ export class Conversation {
     this.tell({ kind: 'status' })
   }
 }
+
+/** A talk beside the conversation. Each thing said in it is one call, which lasts until it is answered. */
+export class SideTalk extends Conversation {
+  private said = 0
+
+  /**
+   * Says something. What fails was never said, and gives false. Something said while the agent is
+   * still answering stops that, and is answered instead.
+   */
+  async say(call: () => Promise<unknown>): Promise<boolean> {
+    const turn = ++this.said
+    const before = [...this.entries]
+    this.take({ event: 'state', state: 'running', error: null })
+    try {
+      await call()
+      if (turn === this.said) this.take({ event: 'state', state: 'idle', error: null })
+      return true
+    } catch (error) {
+      this.load(before, false, null)
+      this.fail(error instanceof Error ? error.message : String(error))
+      return false
+    }
+  }
+}

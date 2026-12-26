@@ -23,6 +23,10 @@ conversation, looks after the whole vault.
 - **The messages** slide out from behind the line, with a box to write to the agent. Click the
   arrow at the bottom, or drag the line; drag it back to make them narrower or shut them. They open
   by themselves when the agent asks you something. **Stop** ends its turn where it is.
+- **By the way.** The button beside Send asks on the side: the agent answers from the conversation as
+  it is, even while it is working, and can read your notes but change nothing. Ask more, then
+  **Close** it, and the agent forgets it, or **Add to chat**, and it goes on in the conversation as if
+  it had been said there. Quotes in the queue go along; queued commands stay.
 - **Your tabs and folders.** Ask it to open a note, put two side by side, close some, or move and
   rename notes and folders. Obsidian updates the links, and asks you first unless you have told it
   to do so always.
@@ -77,6 +81,8 @@ Obsidian  ── plugin (src/) ──stdin/stdout──  helper (agent/) ── 
 | `src/shelf.ts`, `src/vault.ts` | The way to the notes, and what is not one |
 | `src/rail.ts`, `src/diff.ts` | The line, its dots and their diffs, and the sliding |
 | `src/messages.ts`, `src/settings.ts` | The messages, and the settings |
+| `src/aside.ts`, `agent/src/btw.rs` | Asking on the side, and adding it to the conversation |
+| `agent/src/aside.rs` | Talking beside the conversation, for that and for summaries |
 | `src/summary.ts`, `agent/src/summary.rs` | Compacting by hand: the summary, and the talk about it beside the conversation |
 | `src/conversation.ts` | What was said and done, and how much of the context it fills |
 | `src/helper.ts`, `agent/src/bridge.rs` | The line protocol between the two (`src/protocol.ts`) |

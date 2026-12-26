@@ -2,7 +2,9 @@
 //! stdout (see `bridge`). It keeps the agent, its conversation and the logins; the notes stay
 //! the plugin's, which the agent's tools ask for them (see `tools`).
 
+mod aside;
 mod bridge;
+mod btw;
 mod fill;
 mod message;
 mod seen;
@@ -119,6 +121,16 @@ async fn handle(writer: &Arc<Writer>, accounts: &Accounts, message: &Value) -> R
             writer.drop_draft().await;
             Ok(Value::Null)
         }
+        "aside" => writer.ask_aside(field(message, "parts")?).await.map(|()| Value::Null),
+        "stop-aside" => {
+            writer.stop_aside();
+            Ok(Value::Null)
+        }
+        "drop-aside" => {
+            writer.drop_aside().await;
+            Ok(Value::Null)
+        }
+        "fold-aside" => writer.fold_aside().await.map(|()| Value::Null),
         "compact" => writer.compact(text("summary")?).await.map(|()| Value::Null),
         "accounts" => Ok(json!(accounts.snapshots())),
         "models" => writer.models().await,

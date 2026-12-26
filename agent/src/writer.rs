@@ -10,8 +10,9 @@
 //! ```
 
 use crate::bridge::Bridge;
+use crate::btw::Btw;
 use crate::fill::Fill;
-use crate::message::{Message, Part};
+use crate::message::Part;
 use crate::seen::{Seen, write_whole};
 use crate::shown::{Shown, held, tokens};
 use crate::stream::Arguments;
@@ -65,6 +66,7 @@ pub struct Writer {
     shown: Arc<Mutex<Shown>>,
     fill: Arc<Mutex<Fill>>,
     summing: Summing,
+    btw: Btw,
     /// The last turn was cut off, which the next message says.
     stopped: AtomicBool,
     /// Messages go out one at a time, in the order they were written.
@@ -84,7 +86,8 @@ impl Writer {
             .await?;
         let shown = Arc::new(Mutex::new(Shown::default()));
         let fill = Arc::new(Mutex::new(Fill::load(dir.join("context.json"))));
-        let summing = Summing::new(harness.clone(), desk.clone());
+        let summing = Summing::new(harness.clone(), &desk);
+        let btw = Btw::new(harness.clone(), desk.clone());
         let writer = Arc::new(Self {
             dir,
             accounts,
@@ -94,6 +97,7 @@ impl Writer {
             shown,
             fill,
             summing,
+            btw,
             stopped: AtomicBool::new(false),
             sending: AsyncMutex::default(),
         });
@@ -138,23 +142,11 @@ impl Writer {
         let _one = self.sending.lock().await;
         let agent = self.ready().await?;
         let mut seen = self.desk.seen.lock().await;
-        let texts = self.desk.bridge.ask(json!({"texts": seen.notes()})).await?;
-        let mut changes = Vec::new();
-        for note in seen.notes() {
-            let text = texts[&note].as_str();
-            if let Some(change) = seen.changes(&note, text) {
-                changes.push((note.clone(), change));
-                seen.now(&note, text)?;
-            }
-        }
         let failed = self.harness.agent(&agent)?.state == AgentState::Failed;
-        let message = Message {
-            parts: &parts,
-            read: &|note| seen.has(note),
-            changes: &changes,
-            stopped: self.stopped.swap(false, Ordering::Relaxed) || failed,
-        };
-        self.harness.send(&agent, "user", &message.compose())?;
+        let stopped = self.stopped.load(Ordering::Relaxed) || failed;
+        let message = self.desk.compose(&mut seen, &parts, stopped).await?;
+        self.stopped.store(false, Ordering::Relaxed);
+        self.harness.send(&agent, "user", &message)?;
         Ok(())
     }
 
@@ -172,6 +164,7 @@ impl Writer {
     /// Ends the conversation, so the next message starts a new one. The notes stay as they are.
     pub async fn clear(&self) -> Result<()> {
         self.summing.end().await;
+        self.btw.end().await;
         let _one = self.sending.lock().await;
         if let Some(agent) = self.agent()? {
             self.harness.remove_agent(&agent).await?;
@@ -187,7 +180,9 @@ impl Writer {
             let said = self.agent()?.map(|agent| self.harness.transcript(&agent)).transpose()?.unwrap_or_default();
             let compacted = said.last().is_none_or(|last| matches!(last.item, Item::Compaction { .. }));
             ensure!(!compacted, "There is nothing to compact yet.");
-            self.ready().await?
+            let agent = self.ready().await?;
+            ensure!(!self.harness.is_busy(&agent), "The agent is still working. Compact once it is done.");
+            agent
         };
         self.summing.draft(&agent).await
     }
@@ -213,6 +208,32 @@ impl Writer {
         let _one = self.sending.lock().await;
         let agent = self.agent()?.context("There is no conversation to compact.")?;
         self.harness.compact(&agent, summary.trim())
+    }
+
+    /// Asks the agent something on the side.
+    pub async fn ask_aside(&self, mut parts: Vec<Part>) -> Result<()> {
+        parts.retain(|part| !part.is_empty());
+        ensure!(!parts.is_empty(), "Write something first.");
+        let agent = {
+            let _one = self.sending.lock().await;
+            self.ready().await?
+        };
+        self.btw.ask(&agent, &parts).await
+    }
+
+    pub fn stop_aside(&self) {
+        self.btw.stop();
+    }
+
+    pub async fn drop_aside(&self) {
+        self.btw.end().await;
+    }
+
+    /// Adds what was said on the side to the conversation.
+    pub async fn fold_aside(&self) -> Result<()> {
+        let _one = self.sending.lock().await;
+        let agent = self.agent()?.context("There is no conversation to add this to.")?;
+        self.btw.fold(&agent).await
     }
 
     /// Stops the agent and closes its files.

@@ -3,18 +3,16 @@
 //! they confirm goes in. The talk is beside the conversation, which it can see but which keeps
 //! nothing of it; the draft itself is in the plugin, where both of them change it.
 
-use crate::bridge::Bridge;
+use crate::aside::{Aside, Hands, input};
 use crate::message::{Message, Part};
-use crate::shown::{Shown, held};
 use crate::tools::{self, Desk};
 use anyhow::{Result, bail, ensure};
-use erisharness::agent::{Entry, Item};
-use erisharness::provider::{Completion, Progress, ProviderEvent};
-use erisharness::tools::{ToolOutput, parse_arguments};
+use erisharness::agent::Item;
 use erisharness::{COMPACT, Harness};
+use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 /// What the agent's tools call the draft.
 pub const SUMMARY: &str = "@summary";
@@ -36,26 +34,28 @@ struct Talk {
 }
 
 pub struct Summing {
-    harness: Arc<Harness>,
-    desk: Arc<Desk>,
-    talk: AsyncMutex<Option<Talk>>,
-    /// Dropped, it stops the reply being written.
-    going: Mutex<Option<oneshot::Sender<()>>>,
+    /// A way to the notes that keeps nothing of what the agent sees in them, since it will not
+    /// remember it either.
+    desk: Desk,
+    aside: Aside,
+    talk: Mutex<Option<Talk>>,
 }
 
 impl Summing {
-    pub fn new(harness: Arc<Harness>, desk: Arc<Desk>) -> Self {
-        Self { harness, desk, talk: AsyncMutex::default(), going: Mutex::default() }
+    pub fn new(harness: Arc<Harness>, desk: &Desk) -> Self {
+        let bridge = desk.bridge.clone();
+        let desk = Desk { bridge: bridge.clone(), seen: Mutex::default() };
+        Self { desk, aside: Aside::new(harness, bridge, "draft"), talk: Mutex::default() }
     }
 
     /// Has the agent write a draft, telling the plugin as it does. Null when it was stopped.
     pub async fn draft(&self, agent: &str) -> Result<Value> {
-        let stopped = self.begin();
+        let stopped = self.aside.begin();
         let mut talk = self.talk.lock().await;
         *talk = None;
         let mut items = vec![input(COMPACT.into())];
         let completion = tokio::select! {
-            completion = self.ask(agent, &items) => completion?,
+            completion = self.aside.ask(agent, &items) => completion?,
             _ = stopped => return Ok(Value::Null),
         };
         let said: Vec<&str> = (completion.items.iter())
@@ -72,7 +72,7 @@ impl Summing {
     /// has answered. A message that failed is as if it was never sent, so it can be sent again.
     pub async fn discuss(&self, agent: &str, text: &str, summary: &str) -> Result<()> {
         ensure!(!text.trim().is_empty(), "Write something first.");
-        let stopped = self.begin();
+        let stopped = self.aside.begin();
         let mut talk = self.talk.lock().await;
         let Some(talk) = talk.as_mut() else {
             bail!("The agent has lost track of this summary. You can still compact with it, or cancel.");
@@ -88,10 +88,11 @@ impl Summing {
             talk.known = Some(summary.to_owned());
         }
         let message = input(message);
-        self.tell(before, &message);
+        self.aside.tell(before, &message);
         talk.items.push(message);
+        let mut hands = Drafting { desk: &self.desk, known: &mut talk.known };
         let result = tokio::select! {
-            result = self.answer(agent, talk) => Some(result),
+            result = self.aside.answer(agent, &mut talk.items, None, &mut hands) => Some(result),
             _ = stopped => None,
         };
         match result {
@@ -109,7 +110,7 @@ impl Summing {
 
     /// Stops the reply being written, if there is one.
     pub fn stop(&self) {
-        self.going.lock().unwrap().take();
+        self.aside.stop();
     }
 
     /// The draft was put in place, or given up.
@@ -117,93 +118,36 @@ impl Summing {
         self.stop();
         *self.talk.lock().await = None;
     }
-
-    /// Whatever was still being written stops for what is about to be.
-    fn begin(&self) -> oneshot::Receiver<()> {
-        let (going, stopped) = oneshot::channel();
-        *self.going.lock().unwrap() = Some(going);
-        stopped
-    }
-
-    /// Runs model calls and tools until the agent is done answering.
-    async fn answer(&self, agent: &str, talk: &mut Talk) -> Result<()> {
-        loop {
-            let mut items = self.ask(agent, &talk.items).await?.items;
-            let calls: Vec<(String, String, String)> = (items.iter())
-                .filter_map(|item| match item {
-                    Item::ToolCall { call_id, name, arguments } => {
-                        Some((call_id.clone(), name.clone(), arguments.clone()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let first = talk.items.len();
-            for (index, item) in items.iter().enumerate() {
-                self.tell(first + index, item);
-            }
-            for (call_id, name, arguments) in &calls {
-                let output = match self.run(&mut talk.known, name, arguments).await {
-                    Ok(text) => ToolOutput::text(text),
-                    Err(error) => ToolOutput::error(error),
-                };
-                let result = Item::ToolResult { call_id: call_id.clone(), output };
-                self.tell(first + items.len(), &result);
-                items.push(result);
-            }
-            // All at once, so that no call is ever left without its result.
-            talk.items.extend(items);
-            if calls.is_empty() {
-                return Ok(());
-            }
-        }
-    }
-
-    async fn run(&self, known: &mut Option<String>, name: &str, arguments: &str) -> Result<String, String> {
-        let args = parse_arguments(arguments).map_err(|error| format!("Invalid JSON arguments: {error}."))?;
-        let change = match name {
-            "edit" if args["note"] == SUMMARY => json!({"old": args["old"], "new": args["new"]}),
-            "write" if args["to"] == SUMMARY => json!({"text": args["text"]}),
-            "read" if args["note"] == SUMMARY => json!({}),
-            _ => return tools::aside(&self.desk, name, &args).await,
-        };
-        let asked = self.bridge().ask(json!({"summary": change})).await;
-        let answer = asked.map_err(|error| format!("{error:#}"))?;
-        let text = |key: &str| answer[key].as_str().unwrap_or_default();
-        if name == "read" {
-            *known = Some(text("after").to_owned());
-            return Ok(text("after").to_owned());
-        }
-        // What the writer changed meanwhile, the agent reads with their next message.
-        if known.as_deref() == Some(text("before")) {
-            *known = Some(text("after").to_owned());
-        }
-        Ok("Changed.".into())
-    }
-
-    async fn ask(&self, agent: &str, items: &[Item]) -> Result<Completion> {
-        let say = |of: Value| self.bridge().event("draft", json!({"of": of}));
-        let progress = |progress: Progress| match progress {
-            Progress::Text(text) => say(json!({"event": "says", "text": text})),
-            Progress::Held(hold) => say(json!({"event": "held", "held": held(hold)})),
-            Progress::Event(ProviderEvent::Retry { .. }) => say(json!({"event": "retry"})),
-            _ => {}
-        };
-        self.harness.aside(agent, items, &progress).await
-    }
-
-    /// Shows the plugin an item of the talk, as the conversation's are.
-    fn tell(&self, seq: usize, item: &Item) {
-        let entry = Entry { seq: seq as u64, at: 0, event: None, item: item.clone() };
-        if let Some(entry) = Shown::default().entry(&entry) {
-            self.bridge().event("draft", json!({"of": {"event": "entry", "entry": entry}}));
-        }
-    }
-
-    fn bridge(&self) -> &Bridge {
-        &self.desk.bridge
-    }
 }
 
-fn input(text: String) -> Item {
-    Item::Input { from: "user".into(), text, images: Vec::new() }
+/// The agent's tools on the draft. The others only read.
+struct Drafting<'a> {
+    desk: &'a Desk,
+    known: &'a mut Option<String>,
+}
+
+impl Hands for Drafting<'_> {
+    fn run<'a>(&'a mut self, name: &'a str, args: &'a Value) -> BoxFuture<'a, Result<String, String>> {
+        const NOT_NOW: &str = "Not now: until the writer is done with the summary, only @summary can be changed.";
+        Box::pin(async move {
+            let change = match name {
+                "edit" if args["note"] == SUMMARY => json!({"old": args["old"], "new": args["new"]}),
+                "write" if args["to"] == SUMMARY => json!({"text": args["text"]}),
+                "read" if args["note"] == SUMMARY => json!({}),
+                _ => return tools::look(self.desk, name, args, NOT_NOW).await,
+            };
+            let asked = self.desk.bridge.ask(json!({"summary": change})).await;
+            let answer = asked.map_err(|error| format!("{error:#}"))?;
+            let text = |key: &str| answer[key].as_str().unwrap_or_default().to_owned();
+            if name == "read" {
+                *self.known = Some(text("after"));
+                return Ok(text("after"));
+            }
+            // What the writer changed meanwhile, the agent reads with their next message.
+            if *self.known == Some(text("before")) {
+                *self.known = Some(text("after"));
+            }
+            Ok("Changed.".into())
+        })
+    }
 }

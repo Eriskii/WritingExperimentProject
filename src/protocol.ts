@@ -80,14 +80,17 @@ export interface Writes {
   done: boolean
 }
 
-/** What is said about the summary being drafted: as in the conversation, but beside it. */
+/** What is said beside the conversation, as it would be in it. */
 export type TalkEvent = Extract<HelperEvent, { event: 'entry' | 'says' | 'retry' | 'held' }>
 
 /** How the agent changes that summary: a passage of it, all of it, or not at all, to read it. */
 export type SummaryChange = { old: unknown; new: unknown } | { text: unknown } | Record<string, never>
 
 export type HelperEvent =
+  /** About the summary being drafted. */
   | { event: 'draft'; of: TalkEvent }
+  /** Asked on the side. */
+  | { event: 'aside'; of: TalkEvent }
   | { event: 'state'; state: 'idle' | 'running' | 'failed'; error: string | null }
   | { event: 'entry'; entry: Entry }
   | { event: 'context'; context: Context }

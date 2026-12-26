@@ -10,14 +10,14 @@ import { debounce, FileSystemAdapter, MarkdownView, Notice, Plugin, TFile } from
 import { answer } from './answers'
 import { commands, type Command } from './commands'
 import { Confirm } from './confirm'
-import { Conversation, type Edit } from './conversation'
+import { Conversation, SideTalk, type Edit } from './conversation'
 import { Desk } from './desk'
 import { Helper } from './helper'
 import { freshen, marks, queuedIn, showQueued } from './marks'
 import { lineAt, type Range } from './positions'
 import { PromptModal } from './prompt'
 import type { Context, Entry, HelperEvent, Part, Place, Prompt } from './protocol'
-import { Queue, type Item, type Kept } from './queue'
+import { isQuote, Queue, type Item, type Kept } from './queue'
 import { Rail, type Actions } from './rail'
 import { Settings } from './settings'
 import { Draft, type Summing } from './summary'
@@ -43,6 +43,8 @@ export default class WritingExperiment extends Plugin implements Actions {
   private rail!: Rail
   /** The summary the writer is looking over, and until then nothing else is asked of the agent. */
   private draft: Draft | null = null
+  /** What is being asked on the side. */
+  private sideTalk: SideTalk | null = null
   private nextMark = 1
   /** Settles once the conversation so far is known, and with it which marks are taken. */
   private recalled = Promise.resolve()
@@ -147,6 +149,7 @@ export default class WritingExperiment extends Plugin implements Actions {
   private async take(event: HelperEvent): Promise<void> {
     if (event.event === 'writes') return this.desk.stream(event)
     if (event.event === 'draft') return this.draft?.take(event.of)
+    if (event.event === 'aside') return this.sideTalk?.take(event.of)
     if (event.event === 'account' || event.event === 'login') {
       if (event.event === 'login' && !event.ok) new Notice(event.error ?? 'Signing in failed.', 8000)
       return this.tab.refresh()
@@ -174,9 +177,20 @@ export default class WritingExperiment extends Plugin implements Actions {
     return { note, line: lineAt(text, at), mark, before: text.slice(Math.max(0, at - BEFORE), at), after: text.slice(at, at + AFTER) }
   }
 
-  /** Sends everything queued, and after it what the writer has just asked. If that fails, all of it is queued as it was. */
+  /** Sends everything queued, and after it what the writer has just asked. */
   private async submit(last: Part | null): Promise<boolean> {
-    const items = this.queue.take()
+    try {
+      await this.give('send', last)
+      return true
+    } catch (error) {
+      this.fail(error)
+      return false
+    }
+  }
+
+  /** Gives the agent what is queued, only the quotes on the side, and one thing more. What fails is queued as it was. */
+  private async give(how: 'send' | 'aside', last: Part | null): Promise<void> {
+    const items = this.queue.take(how === 'aside' ? isQuote : undefined)
     const parts: Part[] = []
     try {
       this.free()
@@ -185,14 +199,12 @@ export default class WritingExperiment extends Plugin implements Actions {
         if (part) parts.push(part)
       }
       if (last) parts.push(last)
-      await this.helper.call('send', { parts })
+      await this.helper.call(how, { parts })
       this.queue.settle(items, true)
-      return true
     } catch (error) {
       for (const part of parts) if (part !== last && 'place' in part && part.place) this.desk.unmark(part.place.mark)
       this.queue.settle(items, false)
-      this.fail(error)
-      return false
+      throw error
     }
   }
 
@@ -226,13 +238,73 @@ export default class WritingExperiment extends Plugin implements Actions {
 
   async send(text: string): Promise<boolean> {
     await this.recalled
-    if (!text) return await this.submit(null)
-    // The note the writer was last in, wherever their cursor is in it.
+    return await this.submit(this.message(text))
+  }
+
+  /** What the writer wrote beside the notes, if they did. */
+  private message(text: string): Part | null {
+    if (!text) return null
+    // The note they were last in, wherever their cursor is in it.
     const last = this.app.workspace.getMostRecentLeaf()?.view
     const view = last instanceof MarkdownView && last.getMode() === 'source' ? editorOf(last) : null
     const note = view && this.shelf.noteOf(view)
     const place = view && note ? this.place(view.state.doc.toString(), note, view.state.selection.main.head, false) : null
-    return await this.submit({ kind: 'message', text, place })
+    return { kind: 'message', text, place }
+  }
+
+  // On the side
+
+  async aside(text: string): Promise<boolean> {
+    await this.recalled
+    const talk = (this.sideTalk ??= this.beside())
+    const said = await talk.say(() => this.heard(this.give('aside', this.message(text))))
+    // With nothing said there yet, the writer is still where they asked it.
+    if (!said && !talk.entries.length && this.sideTalk === talk) {
+      this.alone()
+      this.fail(talk.error)
+    }
+    return said
+  }
+
+  /** Waits for a call, and until everything the helper told before it ended has been taken in. */
+  private async heard(call: Promise<unknown>): Promise<void> {
+    try {
+      await call
+    } finally {
+      await this.events
+    }
+  }
+
+  /** Opens a talk on the side. */
+  private beside(): SideTalk {
+    const talk = new SideTalk()
+    const end = async (command: string) => {
+      try {
+        await this.helper.call(command)
+        await this.events
+        if (this.sideTalk === talk) this.alone()
+      } catch (error) {
+        talk.fail(message(error))
+      }
+    }
+    this.rail.side({
+      conversation: talk,
+      send: (text) => this.aside(text),
+      stop: () => void this.helper.call('stop-aside').catch((error) => talk.fail(message(error))),
+      fold: () => end('fold-aside'),
+      close: () => end('drop-aside'),
+      show: (note, call, line) => this.show(note, call, line),
+      changes: () => 0,
+      revert: async () => {},
+    })
+    return talk
+  }
+
+  /** Back to the conversation alone. */
+  private alone(): void {
+    if (!this.sideTalk) return
+    this.sideTalk = null
+    this.rail.side(null)
   }
 
   // The queue
@@ -254,7 +326,7 @@ export default class WritingExperiment extends Plugin implements Actions {
   /** Opens the queue at one of the things in it. */
   private edit(id: number): void {
     this.rail.open(true)
-    this.rail.messages.queue?.focus(id)
+    this.rail.current.queue?.focus(id)
   }
 
   async showQueued(item: Item): Promise<void> {
@@ -304,6 +376,7 @@ export default class WritingExperiment extends Plugin implements Actions {
       await this.helper.call('clear')
       await this.events
       this.look(null)
+      this.alone()
       this.desk.forget()
       this.conversation.load([], false, null)
     } catch (error) {
@@ -344,7 +417,6 @@ export default class WritingExperiment extends Plugin implements Actions {
   private summing(draft: Draft): Summing {
     const { talk } = draft
     const { conversation } = this
-    let sent = 0
     const end = async (command: string, fields?: Record<string, unknown>) => {
       try {
         await this.helper.call(command, fields)
@@ -363,21 +435,7 @@ export default class WritingExperiment extends Plugin implements Actions {
       stop: () => void (draft.writing ? cancel() : this.helper.call('stop-draft').catch((error) => talk.fail(message(error)))),
       send: async (text) => {
         if (draft.writing) return false
-        // One sent while the agent is still answering another stops that, and is answered instead.
-        const turn = ++sent
-        const before = [...talk.entries]
-        talk.take({ event: 'state', state: 'running', error: null })
-        try {
-          await this.helper.call('discuss', { text, summary: draft.text })
-          await this.events
-          if (turn === sent) talk.take({ event: 'state', state: 'idle', error: null })
-          return true
-        } catch (error) {
-          await this.events
-          talk.load(before, false, null)
-          talk.fail(message(error))
-          return false
-        }
+        return await talk.say(() => this.heard(this.helper.call('discuss', { text, summary: draft.text })))
       },
       show: (note, call, line) => this.show(note, call, line),
       changes: () => 0,

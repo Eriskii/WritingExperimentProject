@@ -3,18 +3,30 @@ import { Component, MarkdownRenderer, setIcon, setTooltip, type App } from 'obsi
 import type { Conversation, Shown, Update } from './conversation'
 import { dots } from './marks'
 import type { Asked } from './protocol'
-import { fit, QueueView, waiting, type Queuing } from './queue'
+import { fit, isQuote, QueueView, waiting, type Item, type Queuing } from './queue'
 
 /** A conversation, and what the writer can do in it. */
 export interface Talk {
   conversation: Conversation
   send(text: string): Promise<boolean>
+  /** Asks it on the side instead, where there is one. */
+  aside?(text: string): Promise<boolean>
   stop(): void
   revert(message: number): Promise<void>
   /** How many of a message's changes can be taken back. */
   changes(message: number): number
   /** Shows a change where it is now, or a place in a note. */
   show(note: string | null, call?: string, line?: number): Promise<void>
+}
+
+export interface Options {
+  /** What the box is for, when the agent has asked nothing. */
+  hint: string
+  /** What the log says while it is empty. */
+  empty?: (log: HTMLElement) => void
+  queuing?: Queuing
+  /** What of the queue goes with what is said here. */
+  only?: (item: Item) => boolean
 }
 
 export class Messages extends Component {
@@ -33,20 +45,24 @@ export class Messages extends Component {
     private readonly app: App,
     el: HTMLElement,
     private readonly talk: Talk,
-    /** What the box is for, when the agent has asked nothing. */
-    private readonly hint: string,
-    /** What the log says while it is empty. */
-    private readonly empty?: (log: HTMLElement) => void,
-    private readonly queuing?: Queuing,
+    private readonly options: Options,
   ) {
     super()
     this.log = el.createDiv({ cls: 'wep-log' })
     this.saying = this.log.createDiv({ cls: 'wep-says' })
     const foot = el.createDiv({ cls: 'wep-foot' })
-    if (queuing) this.queue = this.addChild(new QueueView(foot.createDiv({ cls: 'wep-queue' }), queuing, () => void this.send()))
+    const { queuing, only } = options
+    if (queuing) this.queue = this.addChild(new QueueView(foot.createDiv({ cls: 'wep-queue' }), queuing, () => void this.send(), only))
     this.status = foot.createDiv({ cls: 'wep-status', attr: { role: 'status' } })
     const box = foot.createDiv({ cls: 'wep-box' })
     this.input = box.createEl('textarea', { attr: { rows: 1, 'aria-label': 'Message to the agent' } })
+    if (talk.aside) {
+      box.addClass('has-aside')
+      const aside = box.createEl('button', { cls: 'wep-ask-aside clickable-icon' })
+      setIcon(aside, 'message-circle-question')
+      setTooltip(aside, 'Ask on the side: it answers, and changes nothing')
+      this.registerDomEvent(aside, 'click', () => void this.say((text) => talk.aside!(text), isQuote))
+    }
     this.submit = box.createEl('button', { cls: 'wep-send mod-cta' })
     setIcon(this.submit, 'arrow-up')
     setTooltip(this.submit, 'Send')
@@ -85,11 +101,17 @@ export class Messages extends Component {
   }
 
   private async send(): Promise<void> {
+    await this.say((text) => this.talk.send(text), this.options.only)
+  }
+
+  /** Says what is in the box, together with what of the queue goes with it. */
+  private async say(how: (text: string) => Promise<boolean>, only?: (item: Item) => boolean): Promise<void> {
+    const { queuing } = this.options
     const text = this.input.value.trim()
-    if (!text && !(this.queuing && waiting(this.queuing.queue))) return
+    if (!text && !(queuing && waiting(queuing.queue, only))) return
     this.input.value = ''
     fit(this.input)
-    if (await this.talk.send(text)) return
+    if (await how(text)) return
     this.input.value ||= text
     fit(this.input)
   }
@@ -101,7 +123,7 @@ export class Messages extends Component {
     if (update.kind === 'reset') {
       this.log.replaceChildren(this.saying)
       for (const entry of conversation.entries) this.add(entry)
-      if (!conversation.entries.length) this.empty?.(this.log)
+      if (!conversation.entries.length) this.options.empty?.(this.log)
     } else if (update.kind === 'entry') {
       this.log.find('.wep-empty')?.remove()
       this.add(update.entry)
@@ -112,7 +134,7 @@ export class Messages extends Component {
       }
     }
     this.saying.setText(conversation.saying)
-    this.input.placeholder = conversation.asked ? 'Your answer' : this.hint
+    this.input.placeholder = conversation.asked ? 'Your answer' : this.options.hint
     this.showStatus()
     this.showReverts()
     if (following || update.kind === 'reset') this.toEnd()
