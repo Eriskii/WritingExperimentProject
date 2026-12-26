@@ -17,7 +17,7 @@ let vault: Vault
 let helper: Helper
 let conversation: Conversation
 let mark = 0
-const tabs = { panes: () => [], open: async () => {}, close: () => 1 }
+const tabs = { panes: () => [], open: async () => {}, close: () => ({ closed: [], pinned: [] }) }
 
 const start = () => {
   conversation = new Conversation()

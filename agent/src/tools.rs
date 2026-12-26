@@ -39,7 +39,7 @@ struct Desked {
 pub const NAMES: [&str; 10] = ["read", "list", "search", "write", "edit", "move", "tabs", "open", "close", "ask"];
 
 /// About how many tokens the tools' descriptions take.
-pub const TOOLS_SIZE: usize = 1400;
+pub const TOOLS_SIZE: usize = 1450;
 
 /// Whether a tool's words go into a note, and so are shown as they are written.
 pub fn writes(name: &str) -> bool {
@@ -145,14 +145,14 @@ place of that note. Left out, it is `tab`.",
         ),
         tool(
             "close",
-            "Close a note's tabs. The note itself stays as it is.",
-            &[("note", "The note's path.", true)],
-            |desk, _, args| {
-                Box::pin(async move {
-                    let answer = desk.ask(json!({"close": {"note": required(args, "note")?}})).await?;
-                    Ok(format!("Closed {}.", required(&answer, "note")?))
-                })
-            },
+            "Close tabs. The notes in them stay as they are.",
+            &[(
+                "which",
+                "`all` for every tab, `others` for all but the one the writer is in, or a single one: a note's path, or \
+another tab just as `tabs` lists it, such as `(New tab)`. `all` and `others` leave pinned tabs open.",
+                true,
+            )],
+            |desk, _, args| Box::pin(close(desk, args)),
         ),
         tool(
             "ask",
@@ -279,16 +279,31 @@ async fn tabs(desk: &Desk) -> Result<String, String> {
         .map(|(index, pane)| {
             let tabs = pane.as_array().into_iter().flatten().map(|tab| {
                 let state = match (tab["here"] == true, tab["front"] == true) {
-                    (true, _) => " (the writer is here)",
-                    (false, true) => " (in front)",
+                    (true, _) => " — the writer is here",
+                    (false, true) => " — in front",
                     (false, false) => "",
                 };
-                format!("- {}{state}\n", tab["shows"].as_str().unwrap_or_default())
+                let pinned = if tab["pinned"] == true { " — pinned" } else { "" };
+                format!("- {}{state}{pinned}\n", tab["shows"].as_str().unwrap_or_default())
             });
             format!("Pane {}:\n{}", index + 1, tabs.collect::<String>())
         })
         .collect();
     Ok(if panes.is_empty() { "Nothing is open.".into() } else { panes.join("\n") })
+}
+
+async fn close(desk: &Desk, args: &Value) -> Result<String, String> {
+    let answer = desk.ask(json!({"close": {"which": required(args, "which")?}})).await?;
+    let names = |key: &str| {
+        let names: Vec<&str> = answer[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        names.join(", ")
+    };
+    let (closed, pinned) = (names("closed"), names("pinned"));
+    let mut told = if closed.is_empty() { "There was nothing to close.".into() } else { format!("Closed: {closed}.") };
+    if !pinned.is_empty() {
+        told.push_str(&format!(" Still open, since the writer pinned them: {pinned}."));
+    }
+    Ok(told)
 }
 
 /// Settles a write or an edit: the plugin leaves the note as the finished call says. The result

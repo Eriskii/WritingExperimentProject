@@ -205,7 +205,7 @@ it('opens, lines up, closes and moves notes', async () => {
   model.scripts.push(call('open', { note: 'Cast' }), call('tabs', {}))
   await ran('In a tab.')
   expect(desk()).toEqual([['Ch/3.md', '[Cast.md*]']])
-  expect(model.read()).toContain('Pane 1:\n- Ch/3.md\n- Cast.md (the writer is here)')
+  expect(model.read()).toContain('Pane 1:\n- Ch/3.md\n- Cast.md — the writer is here')
 
   // Open already, it comes to the front instead of opening again.
   model.scripts.push(call('open', { note: 'Ch/3.md', at_line: 1 }))
@@ -218,10 +218,10 @@ it('opens, lines up, closes and moves notes', async () => {
   expect(desk()).toEqual([['[Ch/3.md*]', 'Cast.md'], ['[Cast.md]']])
   expect(rail().closest('.view-content')!.contains(view.dom)).toBe(true)
 
-  model.scripts.push(call('close', { note: 'Cast' }), call('close', { note: 'Cast' }), call('open', { note: 'Nobody' }), call('open', { note: 'Cast', where: 'window' }))
+  model.scripts.push(call('close', { which: 'Cast' }), call('close', { which: 'Cast' }), call('open', { note: 'Nobody' }), call('open', { note: 'Cast', where: 'window' }))
   await ran('Closed.')
   expect(desk()).toEqual([['[Ch/3.md*]']])
-  expect(model.read()).toMatch(/Closed Cast\.md\.[^]*Cast\.md is not open\.[^]*There is no note Nobody\.md\.[^]*`where` is one of tab, beside, here/)
+  expect(model.read()).toMatch(/Closed: Cast\.md, Cast\.md\.[^]*Cast\.md is not open\.[^]*There is no note Nobody\.md\.[^]*`where` is one of tab, beside, here/)
 
   // Moved, a note it has read is still known, and the one the writer is in stays open.
   model.scripts.push(call('read', { note: 'Ch/3.md' }), call('move', { from: 'Ch', to: 'Chapters' }), call('move', { from: 'Cast', to: 'People/' }))
@@ -237,3 +237,28 @@ it('opens, lines up, closes and moves notes', async () => {
   button('Revert 2 changes').click()
   await vi.waitFor(() => expect([...app.vault.files.keys()].sort()).toEqual(['Cast.md', 'Ch/3.md']))
 }, 15000)
+
+it('closes every tab, whatever is in it, but those that are pinned', async () => {
+  const view = await open('Ch/3.md')
+  const { workspace } = app
+  // An empty tab, and one whose note the writer pinned.
+  await workspace.getLeaf('tab').setViewState({ type: 'empty' })
+  const pinned = workspace.getLeaf('tab')
+  await pinned.openFile(app.vault.getAbstractFileByPath('Cast.md') as TFile, { active: false })
+  pinned.pinned = true
+  const isOpen = () => workspace.panes.flatMap(({ leaves }) => leaves.map((leaf) => leaf.getViewState().state.file ?? leaf.getDisplayText()))
+  expect(isOpen()).toEqual(['Ch/3.md', 'New tab', 'Cast.md'])
+  model.scripts.push(call('tabs', {}), call('close', { which: '(New tab)' }), says('One.'))
+  type(view, 0, '!!close the empty one!!')
+  await vi.waitFor(() => expect(rail().textContent).toContain('One.'), 3000)
+  expect(model.read()).toContain('- (New tab)\n- Cast.md — pinned')
+  expect(isOpen()).toEqual(['Ch/3.md', 'Cast.md'])
+
+  await workspace.getLeaf('tab').setViewState({ type: 'empty' })
+  model.scripts.push(call('close', { which: 'others' }), call('close', { which: 'all' }), says('All.'))
+  type(view, 0, '!!close all tabs!!')
+  await vi.waitFor(() => expect(plugin.conversation.entries.at(-1)).toMatchObject({ text: 'All.' }), 3000)
+  expect(isOpen()).toEqual(['Cast.md'])
+  expect(model.read()).toMatch(/Closed: \(New tab\)\. Still open, since the writer pinned them: Cast\.md\.[^]*Closed: Ch\/3\.md\. Still open/)
+  expect(plugin.conversation.entries.map(({ text }: any) => text).slice(-3)).toEqual(['Closed the other tabs', 'Closed all tabs', 'All.'])
+}, 10000)

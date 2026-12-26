@@ -6,8 +6,10 @@ export const WHERE = ['tab', 'beside', 'here'] as const
 export type Where = (typeof WHERE)[number]
 
 export interface Tab {
-  /** The note or other file in it, or what kind of tab it is. */
+  /** The path of the note or other file in it, or its title in brackets. */
   shows: string
+  /** Pinned tabs stay when all are closed, as with Obsidian's own Close all. */
+  pinned: boolean
   /** It is the one of its pane that can be seen. */
   front: boolean
   /** The writer is in it, or was last. */
@@ -19,8 +21,8 @@ export interface Tabs {
   panes(): Tab[][]
   /** Shows a note, from a line on if one is given. The writer's cursor stays where it is. */
   open(note: string, where: Where, line?: number): Promise<void>
-  /** Closes a note's tabs, and says how many there were. */
-  close(note: string): number
+  /** Closes the tabs that show something, `all`, or all `others` than the writer's. Gives what they showed, and what stays open for being pinned. */
+  close(which: string): { closed: string[]; pinned: string[] }
 }
 
 export class WorkspaceTabs implements Tabs {
@@ -29,10 +31,10 @@ export class WorkspaceTabs implements Tabs {
     private readonly file: (note: string) => TFile | null,
   ) {}
 
-  /** The file a tab shows. A tab that was not looked at yet has no view, but knows its file. */
-  private shows(leaf: WorkspaceLeaf): string | null {
+  /** What a tab shows. A tab that was not looked at yet has no view, but knows its file. */
+  private shows(leaf: WorkspaceLeaf): string {
     const file = leaf.getViewState().state?.file
-    return typeof file === 'string' ? file : null
+    return typeof file === 'string' ? file : `(${leaf.getDisplayText()})`
   }
 
   private leaves(): WorkspaceLeaf[] {
@@ -47,7 +49,8 @@ export class WorkspaceTabs implements Tabs {
     for (const leaf of this.leaves()) {
       const pane = panes.get(leaf.parent) ?? []
       panes.set(leaf.parent, pane)
-      pane.push({ shows: this.shows(leaf) ?? `(${leaf.getDisplayText()})`, front: leaf.view.containerEl.isShown(), here: leaf === here })
+      const pinned = Boolean(leaf.getViewState().pinned)
+      pane.push({ shows: this.shows(leaf), pinned, front: leaf.view.containerEl.isShown(), here: leaf === here })
     }
     return [...panes.values()]
   }
@@ -75,9 +78,15 @@ export class WorkspaceTabs implements Tabs {
     workspace.setActiveLeaf(beside || leaf, { focus: false })
   }
 
-  close(note: string): number {
-    const open = this.leaves().filter((leaf) => this.shows(leaf) === note)
-    for (const leaf of open) leaf.detach()
-    return open.length
+  close(which: string): { closed: string[]; pinned: string[] } {
+    const here = this.app.workspace.getMostRecentLeaf()
+    const many = which === 'all' || which === 'others'
+    const meant = this.leaves().filter((leaf) => (many ? which === 'all' || leaf !== here : this.shows(leaf) === which))
+    const pinned = many ? meant.filter((leaf) => leaf.getViewState().pinned) : []
+    const closing = meant.filter((leaf) => !pinned.includes(leaf))
+    const shown = (leaves: WorkspaceLeaf[]) => leaves.map((leaf) => this.shows(leaf))
+    const done = { closed: shown(closing), pinned: shown(pinned) }
+    for (const leaf of closing) leaf.detach()
+    return done
   }
 }

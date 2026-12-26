@@ -91,7 +91,14 @@ impl Shown {
                 let beside = if text("where") == "beside" { " alongside" } else { "" };
                 does(format!("Opened {}{beside}", title(text("note"))), Some(text("note")))
             }
-            "close" => does(format!("Closed {}", title(text("note"))), Some(text("note"))),
+            "close" => match text("which") {
+                "all" => does("Closed all tabs".into(), None),
+                "others" => does("Closed the other tabs".into(), None),
+                // It used to take a `note`.
+                "" => does(format!("Closed {}", title(text("note"))), Some(text("note"))),
+                which if which.starts_with('(') => does(format!("Closed {}", which.trim_matches(['(', ')'])), None),
+                which => does(format!("Closed {}", title(which)), Some(which)),
+            },
             "ask" => json!({"kind": "asks", "text": text("question")}),
             _ => return None,
         })

@@ -88,4 +88,4 @@ export type Question =
   | { call: string; move: { from?: unknown; to?: unknown } }
   | { tabs: true }
   | { open: { note: string; where?: unknown; at_line?: unknown } }
-  | { close: { note: string } }
+  | { close: { which: string } }

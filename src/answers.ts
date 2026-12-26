@@ -32,9 +32,14 @@ export async function answer(question: Question, desk: Desk, shelf: Shelf, tabs:
     return { note }
   }
   if ('close' in question) {
-    const note = shelf.resolve(question.close.note)
-    if (!tabs.close(note)) throw new Error(`${note} is not open.`)
-    return { note }
+    const { which } = question.close
+    // What `tabs` calls it, or a note by any of its names.
+    const done = tabs.close(which)
+    if (done.closed.length || done.pinned.length || which === 'all' || which === 'others') return done
+    const note = shelf.resolve(which)
+    const found = tabs.close(note)
+    if (!found.closed.length) throw new Error(`${note} is not open. \`tabs\` lists what is.`)
+    return found
   }
   throw new Error('The notes have no answer to that.')
 }

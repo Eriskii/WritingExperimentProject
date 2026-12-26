@@ -211,7 +211,8 @@ export class WorkspaceLeaf {
     this.type = type
     this.view = this.app.workspace.views.get(type)!(this)
   }
-  getViewState = () => ({ type: this.type, state: { file: (this.view as MarkdownView).file?.path } })
+  pinned = false
+  getViewState = () => ({ type: this.type, pinned: this.pinned || undefined, state: { file: (this.view as MarkdownView).file?.path } })
   setEphemeralState = (state: unknown) => void (this.eState = state)
   getDisplayText = () => 'New tab'
   async openFile(file: TFile, { active, eState }: { active?: boolean; eState?: unknown } = {}) {
@@ -234,7 +235,9 @@ export class WorkspaceLeaf {
 export class Workspace extends Events {
   readonly panes: Pane[] = []
   readonly extensions: Extension[] = []
-  readonly views = new Map<string, (leaf: WorkspaceLeaf) => ItemView>([['markdown', (leaf) => new MarkdownView(leaf)]])
+  readonly views = new Map<string, (leaf: WorkspaceLeaf) => ItemView>([['markdown', (leaf) => new MarkdownView(leaf)],
+    ['empty', (leaf) => new ItemView(leaf)],
+  ])
   private active: WorkspaceLeaf | null = null
   constructor(
     private readonly app: App,

@@ -46,10 +46,6 @@ npm run install-plugin -- "/path/to/vault"
 Then turn on **Writing Experiment Project** in Obsidian's settings under Community plugins, and
 sign in with ChatGPT or Claude in the plugin's own settings, where the model is picked too.
 
-The helper needs an [ErisHarness](https://github.com/Eriskii/ErisHarness) that reports
-`Observation::ToolArgumentsDelta`. That is not on its main branch yet, and until it is, the helper
-does not build from a fresh clone.
-
 ## How it works
 
 ```text
