@@ -102,6 +102,7 @@ async fn handle(writer: &Arc<Writer>, accounts: &Accounts, message: &Value) -> R
     let text = |key: &str| message[key].as_str().ok_or_else(|| anyhow!("missing {key}"));
     match text("command")? {
         "conversation" => writer.conversation(),
+        "prompt" => writer.prompt().await,
         "send" => {
             writer.send(field::<Kind>(message, "kind")?, text("text")?, field(message, "place")?).await?;
             Ok(Value::Null)

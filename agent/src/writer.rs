@@ -22,6 +22,7 @@ use erisagentauth::{Accounts, claude::ClaudeAccount};
 use erisharness::Harness;
 use erisharness::agent::{AgentRecord, AgentSpec, AgentState, Item, Observation};
 use erisharness::machine::{DirectSpec, MachineSpec};
+use erisharness::provider::anthropic::fingerprint;
 use erisharness::provider::{Anthropic, Completion, Hold, Progress, Provider, ProviderEvent, RateGate, Request};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,13 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 /// The effort a model runs at until the writer picks one, if it takes it.
 const EFFORT: &str = "medium";
 const MAX_RETRIES: u32 = 5;
+/// What the agent is told whatever the vault.
+const INSTRUCTIONS: &str = include_str!("prompt.md");
+/// What comes between those and the writer's own.
+const FROM_THE_WRITER: &str = "# From the writer's prompt.md
+
+These are the writer's standing instructions for this vault. Where they say something else about how to write or work \
+than what is above, go by these.";
 /// The context window of a model that does not say.
 const CONTEXT_WINDOW: u64 = 200_000;
 
@@ -211,11 +219,47 @@ impl Writer {
         Ok((Choice { provider: model.provider.clone(), model: model.id.clone(), effort }, model.context_window))
     }
 
-    /// The agent, made if there is none, set to run on the model picked.
+    /// The writer's `prompt.md`, if there is one with something in it.
+    async fn writers_prompt(&self) -> Result<Option<String>> {
+        let answer = self.desk.bridge.ask(json!({"prompt": true})).await?;
+        Ok(answer.as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned))
+    }
+
+    /// Everything the agent is told before the conversation, from here on: the pieces of its prompt
+    /// in the order they are sent, each with who wrote it, and its tools.
+    pub async fn prompt(&self) -> Result<Value> {
+        let mut pieces = Vec::new();
+        let models = self.offered().await.unwrap_or_default();
+        // On a Claude login the requests are Claude Code's, and say so before everything else.
+        if self.choice(&models).is_ok_and(|(choice, _)| choice.provider == ANTHROPIC) {
+            pieces.push(json!({"by": "login", "text": fingerprint::IDENTITY}));
+        }
+        pieces.push(json!({"by": "plugin", "text": INSTRUCTIONS.trim_end()}));
+        if let Some(text) = self.writers_prompt().await? {
+            pieces.push(json!({"by": "plugin", "text": FROM_THE_WRITER}));
+            pieces.push(json!({"by": "writer", "text": text}));
+        }
+        if let Some(agent) = self.agent()? {
+            pieces.push(json!({"by": "harness", "text": format!("Your agent id is {agent}.")}));
+        }
+        let tools: Vec<Value> = (tools::all(&self.desk).iter())
+            .map(
+                |tool| json!({"name": tool.name(), "description": tool.description(), "parameters": tool.parameters()}),
+            )
+            .collect();
+        Ok(json!({"pieces": pieces, "tools": tools}))
+    }
+
+    /// The agent, made if there is none, set to run on the model picked and to go by the writer's
+    /// `prompt.md` as it is now.
     async fn ready(&self) -> Result<String> {
         let (choice, context_window) = self.choice(&self.offered().await?)?;
+        let instructions = match self.writers_prompt().await? {
+            Some(text) => format!("{}\n\n{FROM_THE_WRITER}\n\n{text}", INSTRUCTIONS.trim_end()),
+            None => INSTRUCTIONS.into(),
+        };
         let spec = AgentSpec {
-            system_prompt: include_str!("prompt.md").into(),
+            system_prompt: instructions,
             tools: tools::NAMES.map(str::to_owned).to_vec(),
             provider: choice.provider,
             model: choice.model,

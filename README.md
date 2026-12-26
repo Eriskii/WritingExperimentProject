@@ -19,6 +19,9 @@ conversation, looks after the whole vault.
 - **Your tabs and folders.** Ask it to open a note, put two side by side, close some, or move and
   rename notes and folders. Obsidian updates the links, and asks you first unless you have told it
   to do so always.
+- **Your own instructions.** What you write in a note called `prompt.md` at the top of the vault is
+  added to the agent's instructions, and goes before them where they differ. It applies from your
+  next message. **Prompt**, above the messages, shows everything the agent is told.
 - **Taking things back.** One undo takes back one change in its note. **Revert** under a command
   takes back everything it led to, in every note, moves included, except what you have since made
   your own. It lasts until Obsidian restarts.
@@ -63,7 +66,7 @@ Obsidian  ── plugin (src/) ──stdin/stdout──  helper (agent/) ── 
 | `src/messages.ts`, `src/settings.ts` | The messages, and the settings |
 | `src/conversation.ts` | What was said and done, and how much of the context it fills |
 | `src/helper.ts`, `agent/src/bridge.rs` | The line protocol between the two (`src/protocol.ts`) |
-| `agent/src/prompt.md` | The agent's instructions |
+| `agent/src/prompt.md`, `src/prompt.ts` | The agent's instructions, and showing them |
 | `agent/src/message.rs`, `agent/src/seen.rs` | What a command tells the agent, and what you changed since it last looked |
 | `agent/src/fill.rs` | How many tokens the context held at every model call |
 | `agent/src/stream.rs` | Reads a tool call's text while the model is still writing it |

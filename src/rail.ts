@@ -25,6 +25,8 @@ export interface Actions {
   conversation: Conversation
   send(text: string): Promise<boolean>
   stop(): void
+  /** Shows the prompt the agent runs on. */
+  showPrompt(): Promise<void>
   revert(message: number): Promise<void>
   /** How many of a message's changes can be taken back. */
   changes(message: number): number

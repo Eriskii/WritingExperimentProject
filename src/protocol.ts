@@ -77,9 +77,17 @@ export type HelperEvent =
   | { event: 'login'; ok: boolean; error: string | null }
   | { event: 'ended'; error: string }
 
-/** What the agent's tools ask of the notes. */
+/** All the agent is told before the conversation, in the order it is sent. */
+export interface Prompt {
+  pieces: { by: 'login' | 'plugin' | 'writer' | 'harness'; text: string }[]
+  tools: { name: string; description: string; parameters: { properties: Record<string, { description: string }>; required: string[] } }[]
+}
+
+/** What the helper asks of the notes, for the agent's tools and its prompt. */
 export type Question =
   | { texts: string[] }
+  /** The writer's standing instructions. */
+  | { prompt: true }
   | { read: { note: string } }
   | { list: { folder?: string | null } }
   | { search: { query: string; folder?: string | null } }

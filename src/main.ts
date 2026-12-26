@@ -14,7 +14,8 @@ import { Desk } from './desk'
 import { Helper } from './helper'
 import { freshen, marks } from './marks'
 import { lineAt } from './positions'
-import type { Context, Entry, HelperEvent, Place } from './protocol'
+import { PromptModal } from './prompt'
+import type { Context, Entry, HelperEvent, Place, Prompt } from './protocol'
 import { Rail, type Actions } from './rail'
 import { Settings } from './settings'
 import { WorkspaceTabs } from './tabs'
@@ -68,6 +69,7 @@ export default class WritingExperiment extends Plugin implements Actions {
     this.addRibbonIcon('feather', 'Messages with the writing agent', () => this.messages(() => this.rail.toggle()))
     this.addCommand({ id: 'messages', name: 'Open or close the messages', callback: () => this.messages(() => this.rail.toggle()) })
     this.addCommand({ id: 'talk', name: 'Write a message to the agent', callback: () => this.messages(() => this.rail.open(true, true)) })
+    this.addCommand({ id: 'prompt', name: 'Show the agent’s prompt', callback: () => void this.showPrompt() })
     this.addCommand({ id: 'stop', name: 'Stop the agent', callback: () => this.stop() })
     this.app.workspace.onLayoutReady(() => {
       // Where the messages were before they moved into the note.
@@ -182,6 +184,14 @@ export default class WritingExperiment extends Plugin implements Actions {
 
   stop(): void {
     void this.helper.call('stop').catch((error) => this.fail(error))
+  }
+
+  async showPrompt(): Promise<void> {
+    try {
+      new PromptModal(this.app, await this.helper.call<Prompt>('prompt')).open()
+    } catch (error) {
+      this.fail(error)
+    }
   }
 
   private async startOver(): Promise<void> {

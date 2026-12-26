@@ -19,6 +19,9 @@ export class Messages extends Component {
   ) {
     super()
     const el = parent.createDiv({ cls: 'wep-messages' })
+    const prompt = el.createDiv({ cls: 'wep-head' }).createEl('button', { cls: 'wep-link', text: 'Prompt' })
+    setTooltip(prompt, 'Show everything the agent is told before the conversation')
+    this.registerDomEvent(prompt, 'click', () => void actions.showPrompt())
     this.log = el.createDiv({ cls: 'wep-log' })
     this.saying = this.log.createDiv({ cls: 'wep-says' })
     const foot = el.createDiv({ cls: 'wep-foot' })
@@ -92,6 +95,7 @@ export class Messages extends Component {
     empty.createEl('p', { text: 'Write a command in any note, right where you want it:' })
     empty.createEl('p').createEl('code', { text: '!!she finds the letter, but doesn’t open it!!' })
     empty.createEl('p', { text: 'It runs when you type the closing marks. Or write a message here.' })
+    empty.createEl('p', { text: 'What it should always go by, such as voice or tense, goes in a note called prompt.md at the top of the vault.' })
     this.log.prepend(empty)
   }
 

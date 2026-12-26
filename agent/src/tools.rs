@@ -39,7 +39,7 @@ struct Desked {
 pub const NAMES: [&str; 10] = ["read", "list", "search", "write", "edit", "move", "tabs", "open", "close", "ask"];
 
 /// About how many tokens the tools' descriptions take.
-pub const TOOLS_SIZE: usize = 1450;
+pub const TOOLS_SIZE: usize = 1100;
 
 /// Whether a tool's words go into a note, and so are shown as they are written.
 pub fn writes(name: &str) -> bool {

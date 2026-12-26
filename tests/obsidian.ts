@@ -354,6 +354,30 @@ export class Setting {
   }
 }
 
+export class Modal {
+  readonly modalEl = document.createElement('div')
+  readonly titleEl: HTMLElement
+  readonly contentEl: HTMLElement
+  constructor(readonly app: App) {
+    this.modalEl.className = 'modal'
+    this.titleEl = (this.modalEl as any).createDiv({ cls: 'modal-title' })
+    this.contentEl = (this.modalEl as any).createDiv({ cls: 'modal-content' })
+  }
+  onOpen() {}
+  onClose() {}
+  setTitle(text: string) {
+    this.titleEl.textContent = text
+  }
+  open() {
+    document.body.append(this.modalEl)
+    this.onOpen()
+  }
+  close() {
+    this.modalEl.remove()
+    this.onClose()
+  }
+}
+
 export class Notice {
   static readonly shown: string[] = []
   constructor(text: string) {

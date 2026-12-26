@@ -262,3 +262,43 @@ it('closes every tab, whatever is in it, but those that are pinned', async () =>
   expect(model.read()).toMatch(/Closed: \(New tab\)\. Still open, since the writer pinned them: Cast\.md\.[^]*Closed: Ch\/3\.md\. Still open/)
   expect(plugin.conversation.entries.map(({ text }: any) => text).slice(-3)).toEqual(['Closed the other tabs', 'Closed all tabs', 'All.'])
 }, 10000)
+
+it('goes by prompt.md, and shows the whole prompt just as it is sent', async () => {
+  const view = await open('Ch/3.md')
+  const ask = async (text: string, said: string) => {
+    model.scripts.push(says(said))
+    type(view, 0, `!!${text}!!`)
+    await vi.waitFor(() => expect(plugin.conversation.entries.at(-1)).toMatchObject({ text: said }), 3000)
+    await vi.waitFor(() => expect(plugin.conversation.running).toBe(false))
+    return model.requests.at(-1)
+  }
+  const shown = async () => {
+    button('Prompt').click()
+    await vi.waitFor(() => expect(document.querySelector('.wep-prompt')).toBeTruthy())
+    const modal = document.querySelector('.wep-prompt')!
+    modal.remove()
+    return {
+      text: [...modal.querySelectorAll('pre')].map((piece) => piece.textContent).join('\n\n'),
+      tools: [...modal.querySelectorAll('.wep-prompt-tool')].map((tool) => [tool.querySelector('strong')!.textContent, tool.querySelector('p')!.textContent]),
+      heads: [...modal.querySelectorAll('h3')].map((head) => head.textContent),
+    }
+  }
+  const { instructions } = await ask('go on', 'One.')
+  expect(instructions).not.toContain('# From the writer')
+  let prompt = await shown()
+  expect(prompt.text).toBe(instructions)
+  expect(prompt.heads).toEqual(['Built in', 'Added by ErisHarness', 'Tools'])
+
+  // It applies from the next message, and so do changes to it.
+  await app.vault.create('Prompt.md', 'Present tense.\n\nNo dreams.\n')
+  prompt = await shown()
+  expect(prompt.heads).toEqual(['Built in', 'Your prompt.md', 'Added by ErisHarness', 'Tools'])
+  const next = await ask('go on', 'Two.')
+  expect(next.instructions).toContain('go by these.\n\nPresent tense.\n\nNo dreams.\n\nYour agent id is')
+  expect(prompt.text).toBe(next.instructions)
+  expect(prompt.tools).toEqual(next.tools.map(({ name, description }: any) => [name, description]))
+
+  // Only the one at the top of the vault.
+  app.vault.rename('Prompt.md', 'Notes/prompt.md')
+  expect((await ask('go on', 'Three.')).instructions).toBe(instructions)
+}, 15000)

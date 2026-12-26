@@ -432,6 +432,58 @@
   white-space: normal;
 }
 
+.wep-head {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--size-4-3) var(--size-4-4) 0 var(--size-4-2);
+}
+
+/* Everything the agent is told, as it is sent. */
+.wep-prompt {
+  width: min(760px, 90vw);
+}
+
+.wep-prompt h3 {
+  margin: var(--size-4-6) 0 var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+}
+
+.wep-prompt .modal-content {
+  user-select: text;
+}
+
+.wep-prompt-about {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.wep-prompt pre {
+  margin: 0 0 var(--size-4-2);
+  padding: var(--size-4-3) var(--size-4-4);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  font-family: var(--font-text);
+  font-size: var(--font-ui-small);
+  line-height: var(--line-height-normal);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wep-prompt pre.is-writer {
+  background: color-mix(in srgb, var(--text-accent) 12%, var(--background-primary));
+}
+
+.wep-prompt-tool {
+  margin-bottom: var(--size-4-4);
+  font-size: var(--font-ui-small);
+}
+
+.wep-prompt-tool :is(p, ul) {
+  margin: var(--size-2-1) 0;
+}
+
 /* Buttons that read as text. */
 .wep-rail button.wep-link {
   height: auto;

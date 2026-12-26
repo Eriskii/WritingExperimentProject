@@ -12,6 +12,10 @@ export async function answer(question: Question, desk: Desk, shelf: Shelf, tabs:
   if ('texts' in question) {
     return Object.fromEntries(await Promise.all(question.texts.map(async (note) => [note, await desk.text(note)])))
   }
+  if ('prompt' in question) {
+    const own = shelf.list().find(({ note }) => note.toLowerCase() === 'prompt.md')
+    return own ? await desk.text(own.note) : null
+  }
   if ('read' in question) {
     const note = shelf.resolve(question.read.note)
     const text = await desk.text(note)
